@@ -2040,7 +2040,9 @@ class SharedBackupController<T>(
     }
 
     private fun initialOwnerRecord(stored: VersionedSharedDataset): SharedDatasetRegistryRecord {
-        val owner = sharedBackupParticipants(stored.envelope).find { it.role == SharingRole.OWNER }
+        // Pin the first owner, as every other device does: the signed history then
+        // proves each later key rotation or ownership transfer.
+        val owner = stored.envelope.accessControl.firstOrNull()?.participants?.find { it.role == SharingRole.OWNER }
             ?: throw SyncKitError(SyncKitErrorCode.COMPATIBILITY, "The dataset has no owner.")
         return SharedDatasetRegistryRecord(
             datasetId = stored.datasetId,

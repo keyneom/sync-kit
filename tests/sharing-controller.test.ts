@@ -1211,6 +1211,24 @@ describe("shared-backup controller adoption", () => {
     ).rejects.toThrow("does not own dataset");
   });
 
+  it("adopts an owned dataset after its owner's key was rotated", async () => {
+    const owner = await createWebCryptoSharingIdentity();
+    const replacement = await createWebCryptoSharingIdentity();
+    const transport = new MemorySharingTransport();
+    const original = controller(owner, transport, new MemorySharedBackupRegistry());
+    await original.createDataset("tasks", { items: ["owner"] });
+    await original.rotateLocalKey(replacement, ["tasks"]);
+
+    const registry = new MemorySharedBackupRegistry();
+    const reinstalled = controller(replacement, transport, registry);
+    await expect(
+      reinstalled.adoptDataset("tasks", { requireOwned: true }),
+    ).resolves.toMatchObject({ outcome: "adopted", value: { items: ["owner"] } });
+    // The same pin as on a device that was there from the start.
+    expect((await registry.get("tasks"))?.trustedOwnerKeyId).toBe(owner.publicKey.keyId);
+    await expect(reinstalled.loadDataset("tasks")).resolves.toMatchObject({ outcome: "loaded" });
+  });
+
   it("deleteDataset removes the file and the local record", async () => {
     const owner = await createWebCryptoSharingIdentity();
     const transport = new MemorySharingTransport();

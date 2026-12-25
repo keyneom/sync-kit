@@ -422,8 +422,14 @@ path remain open; the built-in provider flow must not claim Workspace support.
 - [ ] Store `accessHistoryPin` in the consumer registries that copy fields one by
       one (EasyBC web and Android, Keyweb Android). Until then the access-history
       check is off in those apps.
+- [x] `adoptDataset` works after the owner's key was rotated or ownership moved:
+  it pins the first owner in the signed history, as every other device does
+  (web and Android tests).
 - [ ] Control ledger: follow an owner key rotation, and skip an invalid event
       instead of refusing the whole ledger.
+  Keep rejecting invalid events by default: EasyBC's legacy signature repair
+  runs only when `read()` throws. Sync Kit 0.5.0 cannot read a ledger holding
+  an event signed by a rotated owner key, so make writing one opt-in.
 - [ ] Add a worked two-platform passkey example: a browser seals an envelope and
       a phone opens the same one, with RP ID, asset link, and PRF input lined up
       (from keyneom/sync-kit#6). EasyBC is that example; it is not written down.

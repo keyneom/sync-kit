@@ -1111,6 +1111,24 @@ class SharedBackupControllerTest {
     }
 
     @Test
+    fun adoptsAnOwnedDatasetAfterItsOwnersKeyWasRotated() = runBlocking {
+        val owner = SharingCrypto.generateIdentity()
+        val replacement = SharingCrypto.generateIdentity()
+        val transport = MemorySharingTransport()
+        val original = controller(owner, transport, MemorySharedBackupRegistry())
+        original.createDataset("profile", Payload(listOf("one")))
+        original.rotateLocalKey(replacement, listOf("profile"))
+
+        val registry = MemorySharedBackupRegistry()
+        val reinstalled = controller(replacement, transport, registry)
+        val adopted = reinstalled.adoptDataset("profile", requireOwned = true)
+        assertEquals("adopted", adopted.outcome)
+        // The same pin as on a device that was there from the start.
+        assertEquals(owner.publicKey.keyId, registry.get("profile")?.trustedOwnerKeyId)
+        assertEquals(listOf("one"), reinstalled.loadDataset("profile").value.items)
+    }
+
+    @Test
     fun refusesToRotateAViewerAndReportsEachDatasetSeparately() = runBlocking {
         val vault = keyVault()
         val replacement = SharingCrypto.generateIdentity()

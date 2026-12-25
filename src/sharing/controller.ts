@@ -2419,7 +2419,9 @@ export class SharedBackupController<T> {
   private initialOwnerRecord(
     stored: VersionedSharedDataset,
   ): SharedDatasetRegistryRecord {
-    const owner = sharedBackupParticipants(stored.envelope).find(
+    // Pin the first owner, as every other device does: the signed history then
+    // proves each later key rotation or ownership transfer.
+    const owner = stored.envelope.accessControl[0]?.participants.find(
       (participant) => participant.role === "owner",
     );
     if (!owner) {
