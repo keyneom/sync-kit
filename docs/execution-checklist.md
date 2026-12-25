@@ -414,7 +414,7 @@ path remain open; the built-in provider flow must not claim Workspace support.
       web-to-Android fixture and Android-to-web check.
 - [x] Android `SharedBackupController.rotateLocalKey`, matching web (0.5.0).
 - [x] Close four access and recovery gaps on web and Android, each with a test
-      that fails on 0.5.0 (unreleased; no stored format changed): pin the access
+      that fails on 0.5.0 (0.6.0; no stored format changed): pin the access
       history in the registry record, start a new content key whenever a snapshot
       lock changes, compare removed-key signatures by value, and require an
       invitation's issuer to administer each dataset at acceptance. Also keep a
@@ -425,15 +425,15 @@ path remain open; the built-in provider flow must not claim Workspace support.
 - [x] `adoptDataset` works after the owner's key was rotated or ownership moved:
       it pins the first owner in the signed history, as every other device does
       (web and Android tests).
-- [x] Control ledger (unreleased; no stored format changed): accept the owners
+- [x] Control ledger (0.6.0; no stored format changed): accept the owners
       the dataset's own access history proves, and optionally skip invalid events.
       Shared vector: `fixtures/sharing-v1/control-owner-succession.json`. Two
       defaults stay as they were on purpose. Invalid events still refuse the
       ledger, because EasyBC's legacy signature repair runs only when `read()`
       throws. A changed owner key still cannot publish without
       `allowOwnerSuccession`, because 0.5.0 refuses a ledger holding its events.
-- [x] A distinct `newer-version` error reason on web and Android
-      (`fixtures/newer-versions.json`).
+- [x] A distinct `newer-version` error reason on web and Android (0.6.0;
+      `fixtures/newer-versions.json`).
 - [ ] Next shared-backup format, as one change: compact the access history (it
       repeats every participant in every entry, about 256 KB after 100 changes
       among six people) and add quantum-safe key grants. Order: release the
