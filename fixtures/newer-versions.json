@@ -1,0 +1,19 @@
+{
+  "provenance": "Hand-written: what a release older than the data must say about it, on both platforms",
+  "newer": {
+    "sharedBackup": { "schemaVersion": 3, "kind": "sync-kit-shared-backup", "changedInANewerVersion": true },
+    "invitation": { "schemaVersion": 2, "kind": "sync-kit-share-invitation", "changedInANewerVersion": true },
+    "keyResponse": { "schemaVersion": 2, "kind": "sync-kit-public-key", "changedInANewerVersion": true },
+    "protectedIdentity": { "schemaVersion": 2, "kind": "sync-kit-protected-sharing-identity", "changedInANewerVersion": true },
+    "controlLedger": { "schemaVersion": 2, "kind": "sync-kit-sharing-control", "changedInANewerVersion": true },
+    "snapshot": { "schemaVersion": 3, "changedInANewerVersion": true }
+  },
+  "malformed": {
+    "sharedBackup": { "schemaVersion": 0, "kind": "sync-kit-shared-backup" },
+    "invitation": { "schemaVersion": 2, "kind": "something-else" },
+    "keyResponse": { "schemaVersion": 0, "kind": "sync-kit-public-key" },
+    "protectedIdentity": { "schemaVersion": 2, "kind": "something-else" },
+    "controlLedger": { "schemaVersion": 0, "kind": "sync-kit-sharing-control" },
+    "snapshot": { "schemaVersion": 0 }
+  }
+}

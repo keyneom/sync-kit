@@ -140,6 +140,7 @@
     "fixtures": "node scripts/generate-v1-fixtures.mjs",
     "fixtures:identity": "npm run build && node scripts/generate-protected-identity-fixture.mjs",
     "fixtures:link-exchange": "npm run build && node scripts/generate-link-exchange-fixture.mjs",
+    "fixtures:control-succession": "npm run build && node scripts/generate-control-succession-fixture.mjs",
     "fixtures:check": "node scripts/check-v1-fixtures.mjs",
     "native:check": "bash scripts/check-native-sharing-fixture.sh",
     "parity:check": "bash scripts/check-js-kotlin-parity.sh",

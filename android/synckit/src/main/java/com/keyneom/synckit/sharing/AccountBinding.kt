@@ -13,6 +13,7 @@ import com.keyneom.synckit.core.SyncKitErrorCode
 import com.keyneom.synckit.crypto.Base64Url
 import com.keyneom.synckit.crypto.CanonicalJson
 import com.keyneom.synckit.crypto.SyncKitJson
+import com.keyneom.synckit.crypto.rejectNewerVersion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -202,6 +203,9 @@ object SharingAccountBindings {
         nowMillis: () -> Long = System::currentTimeMillis,
         clockSkewSeconds: Long = 60,
     ): VerifiedGoogleAccount {
+        if (binding.kind == SHARING_ACCOUNT_BINDING_KIND) {
+            rejectNewerVersion(binding.schemaVersion.toLong(), 1, "sharing account binding")
+        }
         if (binding.schemaVersion != 1 || binding.kind != SHARING_ACCOUNT_BINDING_KIND) {
             compatibility("The sharing account binding version is unsupported.")
         }

@@ -335,9 +335,9 @@ path remain open; the built-in provider flow must not claim Workspace support.
       account binding carried a raw Google ID token (current behavior). After a
       long clean run, switch non-binding responses to post-accept cleanup (or a
       short retention window) so `exchanges/` does not accumulate forever.
-- [ ] Consider optional payload/schema version signals on envelopes (min reader
-      version, writer version) and controller hooks that surface
-      "remote requires a newer app" without owning update UI or install flows.
+- [x] Surface "remote requires a newer app" without owning update UI or install
+      flows (the `newer-version` error reason). Each format's `schemaVersion`
+      already says which version wrote it, so no extra signal was added.
 
 ## Extension: shared encrypted backups
 
@@ -423,13 +423,23 @@ path remain open; the built-in provider flow must not claim Workspace support.
       one (EasyBC web and Android, Keyweb Android). Until then the access-history
       check is off in those apps.
 - [x] `adoptDataset` works after the owner's key was rotated or ownership moved:
-  it pins the first owner in the signed history, as every other device does
-  (web and Android tests).
-- [ ] Control ledger: follow an owner key rotation, and skip an invalid event
-      instead of refusing the whole ledger.
-  Keep rejecting invalid events by default: EasyBC's legacy signature repair
-  runs only when `read()` throws. Sync Kit 0.5.0 cannot read a ledger holding
-  an event signed by a rotated owner key, so make writing one opt-in.
+      it pins the first owner in the signed history, as every other device does
+      (web and Android tests).
+- [x] Control ledger (unreleased; no stored format changed): accept the owners
+      the dataset's own access history proves, and optionally skip invalid events.
+      Shared vector: `fixtures/sharing-v1/control-owner-succession.json`. Two
+      defaults stay as they were on purpose. Invalid events still refuse the
+      ledger, because EasyBC's legacy signature repair runs only when `read()`
+      throws. A changed owner key still cannot publish without
+      `allowOwnerSuccession`, because 0.5.0 refuses a ledger holding its events.
+- [x] A distinct `newer-version` error reason on web and Android
+      (`fixtures/newer-versions.json`).
+- [ ] Next shared-backup format, as one change: compact the access history (it
+      repeats every participant in every entry, about 256 KB after 100 changes
+      among six people) and add quantum-safe key grants. Order: release the
+      `newer-version` reason, let apps update, release reading, then let an owner
+      opt in per dataset. Needs a decision first: whether ML-KEM comes from a
+      bundled library or from each app.
 - [ ] Add a worked two-platform passkey example: a browser seals an envelope and
       a phone opens the same one, with RP ID, asset link, and PRF input lined up
       (from keyneom/sync-kit#6). EasyBC is that example; it is not written down.

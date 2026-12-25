@@ -8,6 +8,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.add
@@ -214,6 +215,14 @@ class SharedBackupControllerTest {
         assertEquals(
             listOf("already-transferred", "already-transferred"),
             recipientController.finalizeOwnershipTransfer(accepted).map { it.status },
+        )
+
+        // The new owner reinstalls the app and has no registry record left.
+        val reinstalled = controller(recipient, transport, MemorySharedBackupRegistry())
+        assertEquals("adopted", reinstalled.adoptDataset("profile", requireOwned = true).outcome)
+        assertEquals(
+            listOf(owner.publicKey, recipient.publicKey),
+            reinstalled.loadDatasetWithOwners("profile").owners,
         )
     }
 
@@ -499,6 +508,136 @@ class SharedBackupControllerTest {
             SyncKitErrorCode.COMPATIBILITY,
             (runCatching { verifySharingControlStateV1(wrongProfile) }.exceptionOrNull() as SyncKitError).code,
         )
+    }
+
+    private fun successionFixture() = checkNotNull(
+        javaClass.classLoader?.getResourceAsStream("sharing-v1/control-owner-succession.json"),
+    ).bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
+
+    private fun JsonObject.strings(name: String) = getValue(name).jsonArray.map { it.jsonPrimitive.content }
+
+    private fun VerifiedSharingControlStateV1.rejectedIds() = rejectedEvents.map { it.event.eventId }
+
+    @Test
+    fun matchesFixedTypeScriptOwnerSuccessionVector() {
+        val fixture = successionFixture()
+        val expected = fixture.getValue("expected").jsonObject
+        val state = parseSharingControlStateV1(fixture.getValue("state"))
+        val owners = fixture.getValue("owners").jsonArray.map {
+            Json.decodeFromJsonElement(SharingPublicKeyV1.serializer(), it)
+        }
+        val skipped = verifySharingControlStateV1(
+            state,
+            owners = owners,
+            invalidEvents = SharingControlInvalidEvents.SKIP,
+        )
+        assertEquals(expected.getValue("ownerKeyId").jsonPrimitive.content, skipped.ownerKeyId)
+        assertEquals(expected.getValue("currentOwnerKeyId").jsonPrimitive.content, skipped.currentOwnerKeyId)
+        assertEquals(expected.strings("memberKeyIds"), skipped.members.keys.toList())
+        assertEquals(
+            expected.getValue("memberEmail").jsonPrimitive.content,
+            skipped.members.getValue(expected.strings("memberKeyIds")[1]).email,
+        )
+        assertEquals(expected.strings("closedMigrationIds"), skipped.closedMigrations.toList())
+        assertEquals(
+            expected.strings("acknowledgedKeyIds"),
+            skipped.acknowledgements["split"].orEmpty().keys.toList(),
+        )
+        assertEquals(expected.strings("rejectedEventIds"), skipped.rejectedIds())
+
+        assertEquals(SyncKitErrorCode.CRYPTO, codeOf { verifySharingControlStateV1(state, owners = owners) })
+        val valid = state.copy(events = state.events.filter { it.eventId !in fixture.strings("invalidEventIds") })
+        val strict = verifySharingControlStateV1(valid, owners = owners)
+        assertEquals(expected.strings("memberKeyIds"), strict.members.keys.toList())
+        assertEquals(expected.strings("harmlessEventIds"), strict.rejectedIds())
+
+        // A later owner counts only when the dataset's own history names it.
+        assertEquals(SyncKitErrorCode.AUTHORIZATION, codeOf { verifySharingControlStateV1(valid) })
+        assertEquals(
+            SyncKitErrorCode.AUTHORIZATION,
+            codeOf { verifySharingControlStateV1(valid, owners = owners.reversed()) },
+        )
+
+        // An event that sorts before the owner's first one is skipped; a missing first one never is.
+        val genesis = state.events.first() as SharingControlMemberUpsertEventV1
+        val forged = genesis.copy(eventId = "a-forged")
+        fun skipping(events: List<SharingControlEventV1>) = verifySharingControlStateV1(
+            state.copy(events = events),
+            owners = owners,
+            invalidEvents = SharingControlInvalidEvents.SKIP,
+        )
+        assertEquals(listOf("a-forged"), skipping(listOf(forged, genesis)).rejectedIds())
+        assertEquals(SyncKitErrorCode.CRYPTO, codeOf { skipping(listOf(forged)) })
+    }
+
+    private inline fun codeOf(block: () -> Unit): SyncKitErrorCode? =
+        (runCatching(block).exceptionOrNull() as? SyncKitError)?.code
+
+    @Test
+    fun anOwnerManagesTheLedgerAfterRotatingTheirKeyOnceAllowed() = runBlocking {
+        val owner = SharingCrypto.generateIdentity()
+        val recipient = SharingCrypto.generateIdentity()
+        val replacement = SharingCrypto.generateIdentity()
+        val added = SharingCrypto.generateIdentity()
+        val transport = MemorySharingTransport()
+        val ownerRegistry = MemorySharedBackupRegistry()
+        val recipientRegistry = MemorySharedBackupRegistry()
+        val routed: (String) -> SharedBackupControllerCodec<*>? = { createSharingControlCodec() }
+        val ownerData = controller(owner, transport, ownerRegistry, codecForDataset = routed)
+        controlDataset(owner, transport, ownerRegistry, "owner").create()
+        ownerData.addDatasetParticipant("profile-control", recipient.publicKey, SharingRole.WRITER, "recipient@example.test")
+        controller(recipient, transport, recipientRegistry, codecForDataset = routed).adoptDataset("profile-control")
+        assertEquals("rotated", ownerData.rotateLocalKey(replacement, listOf("profile-control")).single().status)
+
+        // 0.5.0 readers would refuse the whole ledger, so this is opt-in.
+        val careful = controlDataset(replacement, transport, ownerRegistry, "careful")
+        assertEquals(owner.publicKey.keyId, careful.read().ownerKeyId)
+        assertEquals(replacement.publicKey.keyId, careful.read().currentOwnerKeyId)
+        val refusal = runCatching { careful.addMember(SharingControlMemberV1(added.publicKey)) }.exceptionOrNull()
+        assertTrue(refusal?.message.orEmpty().contains("allowOwnerSuccession"))
+
+        // A reinstalled app has no registry record and pins the dataset again.
+        val registry = MemorySharedBackupRegistry()
+        controller(replacement, transport, registry, codecForDataset = routed)
+            .adoptDataset("profile-control", requireOwned = true)
+        val rotated = controlDataset(replacement, transport, registry, "rotated", allowOwnerSuccession = true)
+        rotated.synchronizeMembers()
+        rotated.addMember(SharingControlMemberV1(added.publicKey))
+
+        val seen = controlDataset(recipient, transport, recipientRegistry, "reader").read()
+        assertTrue(
+            seen.members.keys.containsAll(listOf(replacement, recipient, added).map { it.publicKey.keyId }),
+        )
+        assertEquals(emptyList<String>(), seen.rejectedIds())
+    }
+
+    @Test
+    fun theLedgerKeepsWorkingAroundAnInvalidEventWhenAskedToSkip() = runBlocking {
+        val owner = SharingCrypto.generateIdentity()
+        val stranger = SharingCrypto.generateIdentity()
+        val transport = MemorySharingTransport()
+        val registry = MemorySharedBackupRegistry()
+        val strict = controlDataset(owner, transport, registry, "strict")
+        strict.create()
+        val state = strict.read().state
+        val bogus = (state.events.single() as SharingControlMemberUpsertEventV1).copy(
+            eventId = "bogus",
+            // Would leave no room for another event if it counted.
+            sequence = 9_007_199_254_740_991L,
+            member = SharingControlMemberV1(stranger.publicKey.copy(signingPublicKey = "AA")),
+        )
+        controlController(owner, transport, registry, "bogus")
+            .syncDataset("profile-control", sharedDatasetMutator({ state.copy(events = state.events + bogus) }, { it }))
+
+        assertEquals(
+            SyncKitErrorCode.CRYPTO,
+            (runCatching { strict.read() }.exceptionOrNull() as SyncKitError).code,
+        )
+        val tolerant = controlDataset(owner, transport, registry, "tolerant", SharingControlInvalidEvents.SKIP)
+        assertEquals(listOf("bogus"), tolerant.read().rejectedIds())
+        tolerant.addMember(SharingControlMemberV1(stranger.publicKey))
+        assertTrue(tolerant.read().members.containsKey(stranger.publicKey.keyId))
+        assertEquals(listOf("bogus"), tolerant.read().rejectedIds())
     }
 
     @Test
@@ -1598,23 +1737,34 @@ class SharedBackupControllerTest {
         transport: SharedBackupTransport,
         registry: SharedBackupRegistry,
         prefix: String,
+        invalidEvents: SharingControlInvalidEvents = SharingControlInvalidEvents.REJECT,
+        allowOwnerSuccession: Boolean = false,
     ): SharingControlDataset = SharingControlDataset(
-        controller = SharedBackupController(
-            appId = "controller-test",
-            codec = createSharingControlCodec(),
-            identity = { identity },
-            transport = transport,
-            registry = registry,
-            cryptoOptions = SharingCryptoOptions(
-                now = { java.util.Date.from(java.time.Instant.parse("2026-07-09T12:00:00.000Z")) },
-                randomUuid = { "$prefix-controller-${++uuidCounter}" },
-            ),
-        ),
+        controller = controlController(identity, transport, registry, prefix),
         datasetId = "profile-control",
         profileId = "profile-1",
         identity = { identity },
         now = { java.time.Instant.parse("2026-07-09T12:00:00.000Z") },
         randomUuid = { "$prefix-event-${++uuidCounter}" },
+        invalidEvents = invalidEvents,
+        allowOwnerSuccession = allowOwnerSuccession,
+    )
+
+    private fun controlController(
+        identity: SharingIdentity,
+        transport: SharedBackupTransport,
+        registry: SharedBackupRegistry,
+        prefix: String,
+    ): SharedBackupController<SharingControlStateV1> = SharedBackupController(
+        appId = "controller-test",
+        codec = createSharingControlCodec(),
+        identity = { identity },
+        transport = transport,
+        registry = registry,
+        cryptoOptions = SharingCryptoOptions(
+            now = { java.util.Date.from(java.time.Instant.parse("2026-07-09T12:00:00.000Z")) },
+            randomUuid = { "$prefix-controller-${++uuidCounter}" },
+        ),
     )
 
     /** Minimal consumer store: reads inside the turn, commits the merge, returns what it stored. */

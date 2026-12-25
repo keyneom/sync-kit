@@ -143,9 +143,42 @@ the migration protects future data in the new files, not past disclosure.
 
 Control state is an encrypted sharing envelope plus a merge-safe union of
 individually signed events. The initial self-signed owner record must match the
-pinned owner of the control dataset. Only that owner may add directory entries,
-announce a migration, or close it; every required participant may sign only
-their own acknowledgement.
+pinned owner of the control dataset. Only the dataset's owner may add directory
+entries, announce a migration, or close it; every required participant may sign
+only their own acknowledgement.
+
+### After the owner's key changes
+
+`read()` takes the list of owners from the control dataset's own verified access
+history (`loadDatasetWithOwners`), so events signed after a key rotation or an
+ownership transfer are accepted from the new owner key. Once the new owner has
+published, later events from the former one are ignored and listed in
+`rejectedEvents`.
+
+Sync Kit 0.5.0 and earlier do not know this. They refuse the **whole** ledger
+once it holds one event signed by the new owner key. The new owner therefore
+cannot publish until the app passes `allowOwnerSuccession: true`. Turn it on only
+when every participant runs a newer version, then call `synchronizeMembers()`
+once so the new key gets its own directory entry.
+
+Events carry no proof of when they were signed. A former owner who can still
+write the file could add an event that sorts before the handover; remove their
+write access if that matters.
+
+### Invalid events
+
+By default one invalid event (a bad signature, or an action its signer may not
+take) makes `read()` throw, and no one can use the ledger until it is repaired.
+Pass `invalidEvents: "skip"` (`SharingControlInvalidEvents.SKIP` on Android) to
+leave such events out instead. They stay in the file and appear in
+`rejectedEvents` with the reason; show or log them, because a skipped event may
+have been a real one that got damaged. An app that repairs its own old events
+when `read()` throws should finish that repair before turning this on.
+
+Two cases still refuse the ledger in either mode: no valid first owner event, and
+an event that cannot be parsed, which may come from a newer version. An
+acknowledgement that arrives after its migration closed is always just ignored.
+A writer can also remove events, and this check does not detect that.
 
 Google/account provenance is useful audit evidence. Use the existing
 Google-ID-token and passkey account binding to establish the durable Google

@@ -1,4 +1,5 @@
-import { SyncKitError } from "../core/errors.js";
+import { asSyncKitError, SyncKitError } from "../core/errors.js";
+import { rejectNewerVersion } from "../core/format-version.js";
 import { base64UrlToBytes, bytesToBase64Url } from "../crypto/base64url.js";
 import { canonicalAad, canonicalJson, compareUtf16CodeUnits } from "../crypto/canonical.js";
 import { copyBuffer } from "../crypto/runtime.js";
@@ -101,13 +102,44 @@ export type SharingControlStateV1 = {
   events: SharingControlEventV1[];
 };
 
+/** An event a reader left out of the verified result, and why. */
+export type RejectedSharingControlEventV1 = {
+  event: SharingControlEventV1;
+  error: SyncKitError;
+};
+
+export type VerifySharingControlOptions = {
+  /** The dataset's pinned first owner. The ledger must have been started by it. */
+  trustedOwnerKeyId?: string;
+  /**
+   * Every key that has owned the dataset, oldest first, from
+   * `SharedBackupController.loadDatasetWithOwners`. Omit it and only the
+   * ledger's first owner may publish owner events.
+   */
+  owners?: readonly SharingPublicKeyV1[];
+  /**
+   * `reject` (the default) throws on the first invalid event. `skip` leaves
+   * invalid events out and lists them in `rejectedEvents`.
+   */
+  invalidEvents?: "reject" | "skip";
+};
+
 export type VerifiedSharingControlStateV1 = {
   state: SharingControlStateV1;
+  /** The key that started the ledger. */
   ownerKeyId: string;
+  /** The key that owns the dataset now: the last of `owners`. */
+  currentOwnerKeyId: string;
   members: Map<string, SharingControlMemberV1>;
   migrations: Map<string, SharingControlMigrationV1>;
   acknowledgements: Map<string, Map<string, SharingControlMigrationAcknowledgedEventV1>>;
   closedMigrations: Set<string>;
+  /**
+   * Events that had no effect. With `invalidEvents: "reject"` this holds only
+   * what well-behaved apps can write at a bad moment: an acknowledgement after
+   * its migration closed, or a former owner's event after the handover.
+   */
+  rejectedEvents: RejectedSharingControlEventV1[];
 };
 
 export type SharingControlMigrationStatusV1 = {
@@ -126,6 +158,20 @@ export type SharingControlDatasetOptions = {
   now?: () => Date;
   randomUUID?: () => string;
   maxPublishAttempts?: number;
+  /**
+   * What one invalid event does to the ledger. `reject` (the default) refuses
+   * the whole ledger; `skip` ignores the event and reports it in
+   * `rejectedEvents`.
+   */
+  invalidEvents?: "reject" | "skip";
+  /**
+   * Let the dataset's current owner publish after a key rotation or an
+   * ownership transfer. Reading such a ledger always works from this release
+   * on, but sync-kit 0.5.0 and earlier refuse the whole ledger once it holds
+   * an event signed by the new owner key. Turn this on only when every
+   * participant runs a newer version. Off by default.
+   */
+  allowOwnerSuccession?: boolean;
 };
 
 /**
@@ -144,8 +190,9 @@ export function createSharingControlCodec(): SharedBackupControllerCodec<Sharing
 
 export function parseSharingControlStateV1(value: unknown): SharingControlStateV1 {
   const state = object(value, "control state");
-  exact(state.schemaVersion, 1, "control state schemaVersion");
   exact(state.kind, SHARING_CONTROL_KIND, "control state kind");
+  rejectNewerVersion(state.schemaVersion, 1, "sharing control ledger");
+  exact(state.schemaVersion, 1, "control state schemaVersion");
   nonEmpty(state.profileId, "control state profileId");
   if (!Array.isArray(state.events)) {
     throw new SyncKitError("compatibility", "Control state events must be an array.");
@@ -166,8 +213,9 @@ export function parseSharingControlStateV1(value: unknown): SharingControlStateV
 
 export function parseSharingControlEventV1(value: unknown): SharingControlEventV1 {
   const event = object(value, "control event");
-  exact(event.schemaVersion, 1, "control event schemaVersion");
   exact(event.kind, SHARING_CONTROL_EVENT_KIND, "control event kind");
+  rejectNewerVersion(event.schemaVersion, 1, "control event");
+  exact(event.schemaVersion, 1, "control event schemaVersion");
   for (const key of ["eventId", "profileId", "actorKeyId", "createdAt", "signature"] as const) {
     nonEmpty(event[key], `control event ${key}`);
   }
@@ -210,7 +258,13 @@ export function parseSharingControlEventV1(value: unknown): SharingControlEventV
         ...(event.forced === undefined ? {} : { forced: event.forced }),
       };
     default:
-      throw new SyncKitError("compatibility", "Unsupported control event type.");
+      // Every version so far has kept schemaVersion 1, so a new type is what
+      // an older app sees first.
+      throw new SyncKitError(
+        "compatibility",
+        "The ledger holds a control event type this app does not know. Update the app to open it.",
+        { reason: "newer-version" },
+      );
   }
 }
 
@@ -234,43 +288,93 @@ export function mergeSharingControlStates(
   return { schemaVersion: 1, kind: SHARING_CONTROL_KIND, profileId: left.profileId, events: sortEvents([...events.values()]) };
 }
 
+/**
+ * Checks every event's signature and authority and derives the ledger's state.
+ *
+ * Owner events may be signed by any key in `owners`, in that order: once a
+ * later owner has published, an earlier one no longer can. Events carry no
+ * proof of when they were signed, so a former owner who can still write the
+ * file could add an event that sorts before the handover.
+ *
+ * An event that cannot be parsed still fails the whole ledger, because it may
+ * come from a newer version whose meaning this one would silently lose.
+ */
 export async function verifySharingControlStateV1(
   input: SharingControlStateV1,
   cryptoImplementation: Crypto = globalThis.crypto,
-  options: { trustedOwnerKeyId?: string } = {},
+  options: VerifySharingControlOptions = {},
 ): Promise<VerifiedSharingControlStateV1> {
   const state = parseSharingControlStateV1(input);
-  const members = new Map<string, SharingControlMemberV1>();
+  const skipInvalid = options.invalidEvents === "skip";
+  const rejectedEvents: RejectedSharingControlEventV1[] = [];
+  const reject = (event: SharingControlEventV1, error: unknown): void => {
+    if (!skipInvalid) throw error;
+    rejectedEvents.push({
+      event,
+      error: asSyncKitError(error, "crypto", `Control event ${event.eventId} could not be verified.`),
+    });
+  };
+
+  const trustedOwnerKeyId = options.trustedOwnerKeyId ?? options.owners?.[0]?.keyId;
+  let genesis: SharingControlMemberUpsertEventV1 | undefined;
+  for (const event of state.events) {
+    try {
+      genesis = await verifyGenesis(event, trustedOwnerKeyId, cryptoImplementation);
+      break;
+    } catch (error) {
+      // Nothing can be trusted without a valid first event, so running out of
+      // candidates fails even when invalid events are skipped.
+      if (event.sequence !== 0 || event === state.events.at(-1)) throw error;
+      reject(event, error);
+    }
+  }
+  if (!genesis) throw invalidGenesis();
+  const ownerKeyId = genesis.actorKeyId;
+  const owners = options.owners?.length ? options.owners : [genesis.member.publicKey];
+  if (owners[0]?.keyId !== ownerKeyId) throw untrustedLedgerOwner();
+
+  const members = new Map([[ownerKeyId, genesis.member]]);
   const migrations = new Map<string, SharingControlMigrationV1>();
   const acknowledgements = new Map<string, Map<string, SharingControlMigrationAcknowledgedEventV1>>();
   const closedMigrations = new Set<string>();
-  const events = sortEvents(state.events);
-  const genesis = events[0];
-  if (genesis?.sequence !== 0 || genesis.type !== "member-upsert" || genesis.actorKeyId !== genesis.member.publicKey.keyId) {
-    throw new SyncKitError("authorization", "The first control event must be a self-signed owner member record.");
-  }
-  const ownerKeyId = genesis.actorKeyId;
-  if (options.trustedOwnerKeyId && ownerKeyId !== options.trustedOwnerKeyId) {
-    throw new SyncKitError("authorization", "The control ledger owner does not match the pinned dataset owner.");
-  }
-  for (const event of events) {
-    const actor = members.get(event.actorKeyId) ??
-      (event === genesis ? genesis.member : undefined);
-    if (!actor) {
+  // How far along `owners` the ledger has moved, and where it got there.
+  let ownerIndex = 0;
+  let ownerSince = genesis.sequence;
+  /** Throws for anyone who never owned the dataset; false for a former owner's late event. */
+  const actsAsOwner = (event: SharingControlEventV1, action: string): boolean => {
+    const wasOwner = owners.slice(0, ownerIndex).some((owner) => owner.keyId === event.actorKeyId);
+    // Two owners can take the same sequence when a handover and the earlier
+    // owner's last event are written at the same moment.
+    if (wasOwner && event.sequence === ownerSince) return true;
+    const next = owners.findIndex((owner, index) => index >= ownerIndex && owner.keyId === event.actorKeyId);
+    if (next >= 0) {
+      if (next > ownerIndex) {
+        ownerIndex = next;
+        ownerSince = event.sequence;
+      }
+      return true;
+    }
+    const error = new SyncKitError("authorization", `Only the control owner may ${action}.`);
+    if (!wasOwner) throw error;
+    // An app that has not noticed the handover yet can still write this.
+    rejectedEvents.push({ event, error });
+    return false;
+  };
+
+  const apply = async (event: SharingControlEventV1): Promise<void> => {
+    const publicKey = members.get(event.actorKeyId)?.publicKey ??
+      owners.find((owner) => owner.keyId === event.actorKeyId);
+    if (!publicKey) {
       throw new SyncKitError("authorization", `Control event ${event.eventId} has an unknown actor.`);
     }
-    await verifyEvent(event, actor.publicKey, cryptoImplementation);
+    await verifyEvent(event, publicKey, cryptoImplementation);
     if (event.type === "member-upsert") {
-      if (event.actorKeyId !== ownerKeyId) {
-        throw new SyncKitError("authorization", "Only the control owner may publish membership records.");
-      }
+      if (!actsAsOwner(event, "publish membership records")) return;
       members.set(event.member.publicKey.keyId, event.member);
-      continue;
+      return;
     }
     if (event.type === "migration-announced") {
-      if (event.actorKeyId !== ownerKeyId) {
-        throw new SyncKitError("authorization", "Only the control owner may announce a migration.");
-      }
+      if (!actsAsOwner(event, "announce a migration")) return;
       if (migrations.has(event.migration.migrationId)) {
         throw new SyncKitError("conflict", `Migration ${event.migration.migrationId} was announced twice.`);
       }
@@ -280,7 +384,7 @@ export async function verifySharingControlStateV1(
         }
       }
       migrations.set(event.migration.migrationId, event.migration);
-      continue;
+      return;
     }
     if (event.type === "migration-acknowledged") {
       const migration = migrations.get(event.migrationId);
@@ -291,28 +395,31 @@ export async function verifySharingControlStateV1(
       if (!requirement) {
         throw new SyncKitError("authorization", "This member is not required to acknowledge the migration.");
       }
-      if (closedMigrations.has(event.migrationId)) {
-        throw new SyncKitError("state", "A closed migration cannot receive another acknowledgement.");
-      }
       if (missingSharingControlPickerFiles(requirement, event.openedFileIds).length > 0) {
         throw new SyncKitError("state", "Migration acknowledgement omits one or more required Picker files.");
       }
       if (unexpectedPickerFiles(requirement, event.openedFileIds).length > 0) {
         throw new SyncKitError("state", "Migration acknowledgement includes an unexpected Picker file.");
       }
+      if (closedMigrations.has(event.migrationId)) {
+        // Valid, just late: the owner force-closed while it was being written.
+        rejectedEvents.push({
+          event,
+          error: new SyncKitError("state", "A closed migration cannot receive another acknowledgement."),
+        });
+        return;
+      }
       const acknowledgementsForMigration = acknowledgements.get(event.migrationId) ??
         new Map<string, SharingControlMigrationAcknowledgedEventV1>();
       acknowledgementsForMigration.set(event.actorKeyId, event);
       acknowledgements.set(event.migrationId, acknowledgementsForMigration);
-      continue;
+      return;
     }
     const migration = migrations.get(event.migrationId);
     if (!migration) {
       throw new SyncKitError("state", `Close references unknown migration ${event.migrationId}.`);
     }
-    if (event.actorKeyId !== ownerKeyId) {
-      throw new SyncKitError("authorization", "Only the control owner may close a migration.");
-    }
+    if (!actsAsOwner(event, "close a migration")) return;
     const pending = migration.requiredAcks.filter(
       (requirement) => !acknowledgements.get(event.migrationId)?.has(requirement.keyId),
     );
@@ -320,8 +427,46 @@ export async function verifySharingControlStateV1(
       throw new SyncKitError("state", "A migration cannot close before every required acknowledgement arrives.");
     }
     closedMigrations.add(event.migrationId);
+  };
+
+  for (const event of state.events.slice(state.events.indexOf(genesis) + 1)) {
+    try {
+      await apply(event);
+    } catch (error) {
+      reject(event, error);
+    }
   }
-  return { state, ownerKeyId, members, migrations, acknowledgements, closedMigrations };
+  return {
+    state,
+    ownerKeyId,
+    currentOwnerKeyId: owners.at(-1)?.keyId ?? ownerKeyId,
+    members,
+    migrations,
+    acknowledgements,
+    closedMigrations,
+    rejectedEvents,
+  };
+}
+
+async function verifyGenesis(
+  event: SharingControlEventV1,
+  trustedOwnerKeyId: string | undefined,
+  cryptoImplementation: Crypto,
+): Promise<SharingControlMemberUpsertEventV1> {
+  if (event.sequence !== 0 || event.type !== "member-upsert" || event.actorKeyId !== event.member.publicKey.keyId) {
+    throw invalidGenesis();
+  }
+  if (trustedOwnerKeyId && event.actorKeyId !== trustedOwnerKeyId) throw untrustedLedgerOwner();
+  await verifyEvent(event, event.member.publicKey, cryptoImplementation);
+  return event;
+}
+
+function invalidGenesis(): SyncKitError {
+  return new SyncKitError("authorization", "The first control event must be a self-signed owner member record.");
+}
+
+function untrustedLedgerOwner(): SyncKitError {
+  return new SyncKitError("authorization", "The control ledger owner does not match the pinned dataset owner.");
 }
 
 export function missingSharingControlPickerFiles(
@@ -353,13 +498,15 @@ export class SharingControlDataset {
   }
 
   async read(): Promise<VerifiedSharingControlStateV1> {
-    const trust = await this.options.controller.getDatasetTrust(this.options.datasetId);
-    const loaded = await this.options.controller.loadDataset(this.options.datasetId);
-    return verifySharingControlStateV1(loaded.value, this.crypto(), trust);
+    const { dataset, owners } = await this.options.controller.loadDatasetWithOwners(this.options.datasetId);
+    return verifySharingControlStateV1(dataset.value, this.crypto(), {
+      owners,
+      ...(this.options.invalidEvents ? { invalidEvents: this.options.invalidEvents } : {}),
+    });
   }
 
   addMember(member: SharingControlMemberV1): Promise<SharedDatasetResult<SharingControlStateV1>> {
-    return this.publish(() => ({ type: "member-upsert", member }), identityMustBeOwner);
+    return this.publish(() => ({ type: "member-upsert", member }), this.requireOwner);
   }
 
   /**
@@ -373,7 +520,7 @@ export class SharingControlDataset {
   ): Promise<SharedDatasetResult<SharingControlStateV1> | null> {
     const verified = await this.read();
     const identity = await this.options.identity();
-    identityMustBeOwner(verified, identity);
+    this.requireOwner(verified, identity);
     const participants = await this.options.controller.getDatasetParticipants(this.options.datasetId);
     let last: SharedDatasetResult<SharingControlStateV1> | null = null;
     for (const participant of participants.participants) {
@@ -403,7 +550,7 @@ export class SharingControlDataset {
   }
 
   announceMigration(migration: SharingControlMigrationV1): Promise<SharedDatasetResult<SharingControlStateV1>> {
-    return this.publish(() => ({ type: "migration-announced", migration }), identityMustBeOwner);
+    return this.publish(() => ({ type: "migration-announced", migration }), this.requireOwner);
   }
 
   acknowledgeMigration(input: {
@@ -441,7 +588,7 @@ export class SharingControlDataset {
     return this.publish(
       () => ({ type: "migration-closed", migrationId: input.migrationId, ...(input.force ? { forced: true } : {}) }),
       (verified, identity) => {
-        identityMustBeOwner(verified, identity);
+        this.requireOwner(verified, identity);
         const migration = verified.migrations.get(input.migrationId);
         if (!migration) throw new SyncKitError("not-found", `Migration ${input.migrationId} was not found.`);
         if (!input.force) {
@@ -473,6 +620,21 @@ export class SharingControlDataset {
     };
   }
 
+  private readonly requireOwner = (
+    verified: VerifiedSharingControlStateV1,
+    identity: WebCryptoSharingIdentity,
+  ): void => {
+    if (verified.currentOwnerKeyId !== identity.publicKey.keyId) {
+      throw new SyncKitError("authorization", "Only the control owner may perform this operation.");
+    }
+    if (verified.currentOwnerKeyId !== verified.ownerKeyId && !this.options.allowOwnerSuccession) {
+      throw new SyncKitError(
+        "authorization",
+        "The control owner's key has changed, and sync-kit 0.5.0 and earlier cannot read what the new key publishes. Set allowOwnerSuccession once every participant runs a newer version.",
+      );
+    }
+  };
+
   private async publish(
     build: (identity: WebCryptoSharingIdentity) => UnsignedSharingControlEventV1,
     authorize: (verified: VerifiedSharingControlStateV1, identity: WebCryptoSharingIdentity) => Promise<void> | void,
@@ -481,16 +643,17 @@ export class SharingControlDataset {
     let lastError: unknown;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
-        const trust = await this.options.controller.getDatasetTrust(this.options.datasetId);
-        const loaded = await this.options.controller.loadDataset(this.options.datasetId);
-        const verified = await verifySharingControlStateV1(loaded.value, this.crypto(), trust);
+        const verified = await this.read();
         const identity = await this.options.identity();
         await authorize(verified, identity);
-        const sequence = Math.max(...loaded.value.events.map((event) => event.sequence), -1) + 1;
+        // An event nobody accepts must not be able to use up the sequence.
+        const rejected = new Set(verified.rejectedEvents.map(({ event }) => event));
+        const accepted = verified.state.events.filter((event) => !rejected.has(event));
+        const sequence = Math.max(...accepted.map((event) => event.sequence)) + 1;
         const event = await this.sign(build(identity), identity, sequence);
         const next = {
-          ...loaded.value,
-          events: [...loaded.value.events, event],
+          ...verified.state,
+          events: [...verified.state.events, event],
         };
         // The control ledger has no local mirror: its state is derived entirely
         // from the signed remote events, so `read` hands the freshly built
@@ -528,7 +691,6 @@ export class SharingControlDataset {
       ...candidate,
       signature: "unsigned",
     });
-    void placeholder;
     const signature = new Uint8Array(
       await this.crypto().subtle.sign(
         { name: "ECDSA", hash: "SHA-256" },
@@ -558,15 +720,6 @@ export class SharingControlDataset {
 
 export function createSharingControlDataset(options: SharingControlDatasetOptions): SharingControlDataset {
   return new SharingControlDataset(options);
-}
-
-function identityMustBeOwner(
-  verified: VerifiedSharingControlStateV1,
-  identity: WebCryptoSharingIdentity,
-): void {
-  if (verified.ownerKeyId !== identity.publicKey.keyId) {
-    throw new SyncKitError("authorization", "Only the control owner may perform this operation.");
-  }
 }
 
 async function verifyEvent(

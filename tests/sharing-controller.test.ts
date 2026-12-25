@@ -950,6 +950,14 @@ describe("shared-backup controller", () => {
       { datasetId: "control", status: "already-transferred" },
       { datasetId: "profile", status: "already-transferred" },
     ]);
+
+    // The new owner reinstalls the app and has no registry record left.
+    const reinstalled = controller(recipient, transport, new MemorySharedBackupRegistry());
+    await expect(
+      reinstalled.adoptDataset("profile", { requireOwned: true }),
+    ).resolves.toMatchObject({ outcome: "adopted", value: { items: ["profile"] } });
+    const { owners } = await reinstalled.loadDatasetWithOwners("profile");
+    expect(owners).toEqual([owner.publicKey, recipient.publicKey]);
   });
 
   it("merges a divergent signed head only through the consumer fork policy", async () => {
@@ -2490,7 +2498,6 @@ class MemorySharingTransport implements SharedBackupTransport {
     fileId: string,
     _permissionId: string,
   ): Promise<void> {
-    void _permissionId;
     this.requestedOwnership.add(fileId);
   }
 
@@ -2498,7 +2505,6 @@ class MemorySharingTransport implements SharedBackupTransport {
     fileId: string,
     _permissionId: string,
   ): Promise<void> {
-    void _permissionId;
     if (!this.requestedOwnership.has(fileId)) {
       throw new Error(`Ownership was not requested for ${fileId}`);
     }
@@ -2509,7 +2515,6 @@ class MemorySharingTransport implements SharedBackupTransport {
     fileId: string,
     _permissionId: string,
   ): Promise<"pending" | "owner" | "other"> {
-    void _permissionId;
     if (this.acceptedOwnership.has(fileId)) return "owner";
     if (this.requestedOwnership.has(fileId)) return "pending";
     return "other";

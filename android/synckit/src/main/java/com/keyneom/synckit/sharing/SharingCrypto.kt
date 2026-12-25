@@ -3,6 +3,7 @@ package com.keyneom.synckit.sharing
 import com.keyneom.synckit.crypto.Base64Url
 import com.keyneom.synckit.crypto.CanonicalJson
 import com.keyneom.synckit.crypto.SyncKitJson
+import com.keyneom.synckit.crypto.decodeVersioned
 import com.keyneom.synckit.core.SyncKitError
 import com.keyneom.synckit.core.SyncKitErrorCode
 import java.math.BigInteger
@@ -316,10 +317,7 @@ object SharingCrypto {
 
     fun parseSharedBackupEnvelopeV1(json: String): SharedBackupEnvelopeV1 =
         SharingParsing.parseSharedBackupEnvelopeV1(
-            SyncKitJson.instance.decodeFromString(
-                SharedBackupEnvelopeV1.serializer(),
-                json,
-            ),
+            decodeVersioned(json, SharedBackupEnvelopeV1.serializer(), 2, "shared backup", SHARED_BACKUP_KIND),
         )
 
     fun parseSharedBackupEnvelopeV1(envelope: SharedBackupEnvelopeV1): SharedBackupEnvelopeV1 =
@@ -327,10 +325,7 @@ object SharingCrypto {
 
     fun parseSharingInvitationV1(json: String): SharingInvitationV1 =
         parseSharingInvitationV1(
-            SyncKitJson.instance.decodeFromString(
-                SharingInvitationV1.serializer(),
-                json,
-            ),
+            decodeVersioned(json, SharingInvitationV1.serializer(), 1, "sharing invitation", SHARING_INVITATION_KIND),
         )
 
     fun parseSharingInvitationV1(value: SharingInvitationV1): SharingInvitationV1 =
@@ -338,10 +333,7 @@ object SharingCrypto {
 
     fun parseSharingPublicKeyResponseV1(json: String): SharingPublicKeyResponseV1 =
         parseSharingPublicKeyResponseV1(
-            SyncKitJson.instance.decodeFromString(
-                SharingPublicKeyResponseV1.serializer(),
-                json,
-            ),
+            decodeVersioned(json, SharingPublicKeyResponseV1.serializer(), 1, "public-key response", SHARING_KEY_KIND),
         )
 
     fun parseSharingPublicKeyResponseV1(value: SharingPublicKeyResponseV1): SharingPublicKeyResponseV1 =
@@ -1762,6 +1754,28 @@ object SharingCrypto {
         pin: SharedAccessHistoryPin,
     ): Boolean =
         envelope.accessControl.getOrNull(pin.sequence)?.let { accessControlHash(it) == pin.hash } == true
+
+    /**
+     * Every key that has owned a verified envelope's dataset, oldest first. A
+     * key rotation or an ownership transfer adds one; a key can appear twice
+     * when ownership came back to it.
+     */
+    internal fun ownerSuccession(envelope: SharedBackupEnvelopeV1): List<SharingPublicKeyV1> {
+        val owners = mutableListOf<SharingPublicKeyV1>()
+        for (entry in envelope.accessControl) {
+            val owner = entry.participants.find { it.role == SharingRole.OWNER }
+                ?: throw SyncKitError(SyncKitErrorCode.COMPATIBILITY, "An access-control entry has no owner.")
+            if (owners.lastOrNull()?.keyId == owner.keyId) continue
+            owners += SharingPublicKeyV1(
+                keyId = owner.keyId,
+                encryptionAlgorithm = owner.encryptionAlgorithm,
+                encryptionPublicKey = owner.encryptionPublicKey,
+                signatureAlgorithm = owner.signatureAlgorithm,
+                signingPublicKey = owner.signingPublicKey,
+            )
+        }
+        return owners
+    }
 
     private fun accessControlHash(entry: SharedBackupAccessV1): String =
         Base64Url.encode(

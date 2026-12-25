@@ -4,6 +4,7 @@ import com.keyneom.synckit.core.CreatedKey
 import com.keyneom.synckit.core.SyncCodec
 import com.keyneom.synckit.core.SyncKitError
 import com.keyneom.synckit.core.SyncKitErrorCode
+import com.keyneom.synckit.core.SyncKitErrorReason
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.security.SecureRandom
@@ -148,7 +149,7 @@ class V1EnvelopeCrypto<T>(
 
     fun parseEnvelope(value: String): SyncEnvelopeV1 =
         try {
-            SyncKitJson.instance.decodeFromString(SyncEnvelopeV1.serializer(), value)
+            decodeVersioned(value, SyncEnvelopeV1.serializer(), 2, "${profile.appId} snapshot")
                 .also(::validateEnvelope)
         } catch (error: SyncKitError) {
             throw error
@@ -164,6 +165,7 @@ class V1EnvelopeCrypto<T>(
         SyncKitJson.instance.encodeToString(SyncEnvelopeV1.serializer(), envelope)
 
     fun validateEnvelope(envelope: SyncEnvelopeV1) {
+        rejectNewerVersion(envelope.schemaVersion.toLong(), 2, "${profile.appId} snapshot")
         if (envelope.schemaVersion == 2) {
             validateV2(envelope)
             return
@@ -518,6 +520,7 @@ class V1EnvelopeCrypto<T>(
             throw SyncKitError(
                 SyncKitErrorCode.COMPATIBILITY,
                 "This ${profile.appId} snapshot is version 2; add 2 to the profile's readVersions to read it.",
+                reason = SyncKitErrorReason.NEWER_VERSION,
             )
         }
         val recoveryKey = envelope.recoveryKey

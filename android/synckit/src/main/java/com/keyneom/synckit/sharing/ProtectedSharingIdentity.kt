@@ -6,6 +6,8 @@ import com.keyneom.synckit.crypto.Base64Url
 import com.keyneom.synckit.crypto.CanonicalJson
 import com.keyneom.synckit.crypto.SyncKitJson
 import com.keyneom.synckit.crypto.V1KeyMetadata
+import com.keyneom.synckit.crypto.decodeVersioned
+import com.keyneom.synckit.crypto.rejectNewerVersion
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -138,9 +140,20 @@ object ProtectedSharingIdentityCrypto {
     }
 
     fun parse(json: String): ProtectedSharingIdentityV1 =
-        parse(SyncKitJson.instance.decodeFromString(ProtectedSharingIdentityV1.serializer(), json))
+        parse(
+            decodeVersioned(
+                json,
+                ProtectedSharingIdentityV1.serializer(),
+                1,
+                "protected sharing identity",
+                PROTECTED_SHARING_IDENTITY_KIND,
+            ),
+        )
 
     fun parse(record: ProtectedSharingIdentityV1): ProtectedSharingIdentityV1 {
+        if (record.kind == PROTECTED_SHARING_IDENTITY_KIND) {
+            rejectNewerVersion(record.schemaVersion.toLong(), 1, "protected sharing identity")
+        }
         if (record.schemaVersion != 1 || record.kind != PROTECTED_SHARING_IDENTITY_KIND) {
             throw SyncKitError(
                 SyncKitErrorCode.COMPATIBILITY,

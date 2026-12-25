@@ -4,7 +4,11 @@ import { SyncKitError } from "../core/errors.js";
 import { bytesToBase64Url } from "../crypto/base64url.js";
 import { canonicalAad } from "../crypto/canonical.js";
 import { copyBuffer } from "../crypto/runtime.js";
-import type { SharedBackupAccessV1, SharedBackupEnvelopeV1 } from "./index.js";
+import type {
+  SharedBackupAccessV1,
+  SharedBackupEnvelopeV1,
+  SharingPublicKeyV1,
+} from "./index.js";
 
 export type SharedAccessHistoryPin = { sequence: number; hash: string };
 
@@ -52,4 +56,32 @@ export async function extendsAccessHistoryPin(
     entry !== undefined &&
     (await accessControlHash(entry, cryptoImplementation)) === pin.hash
   );
+}
+
+/**
+ * Every key that has owned a verified envelope's dataset, oldest first. A key
+ * rotation or an ownership transfer adds one; a key can appear twice when
+ * ownership came back to it.
+ */
+export function ownerSuccession(
+  envelope: SharedBackupEnvelopeV1,
+): SharingPublicKeyV1[] {
+  const owners: SharingPublicKeyV1[] = [];
+  for (const entry of envelope.accessControl) {
+    const owner = entry.participants.find(
+      (participant) => participant.role === "owner",
+    );
+    if (!owner) {
+      throw new SyncKitError("compatibility", "An access-control entry has no owner.");
+    }
+    if (owners.at(-1)?.keyId === owner.keyId) continue;
+    owners.push({
+      keyId: owner.keyId,
+      encryptionAlgorithm: owner.encryptionAlgorithm,
+      encryptionPublicKey: owner.encryptionPublicKey,
+      signatureAlgorithm: owner.signatureAlgorithm,
+      signingPublicKey: owner.signingPublicKey,
+    });
+  }
+  return owners;
 }

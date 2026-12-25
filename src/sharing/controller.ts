@@ -16,6 +16,7 @@ import {
   type SharingDatasetGrantV1,
   type SharingInvitationV1,
   type SharingPublicKeyResponseV1,
+  type SharingPublicKeyV1,
   type SharingRole,
   type SharedBackupParticipantV1,
   type SharedBackupOwnershipTransferV1,
@@ -28,6 +29,7 @@ import {
 import {
   accessHistoryPin,
   extendsAccessHistoryPin,
+  ownerSuccession,
   type SharedAccessHistoryPin,
 } from "./access-history.js";
 import { canonicalSignature } from "./participant-key-statements.js";
@@ -447,7 +449,18 @@ export class SharedBackupController<T> {
     }
   }
 
-  loadDataset(datasetId: string): Promise<SharedDatasetResult<T>> {
+  async loadDataset(datasetId: string): Promise<SharedDatasetResult<T>> {
+    return (await this.loadDatasetWithOwners(datasetId)).dataset;
+  }
+
+  /**
+   * Loads a dataset together with every key that has owned it, oldest first,
+   * as its verified access history proves. The last one is the current owner.
+   * The control ledger uses this to follow a key rotation or a transfer.
+   */
+  loadDatasetWithOwners(
+    datasetId: string,
+  ): Promise<{ dataset: SharedDatasetResult<T>; owners: SharingPublicKeyV1[] }> {
     return this.serialized(async () => {
       const stored = await this.readDatasetById(datasetId);
       const record = await this.requiredRegistry(datasetId);
@@ -461,7 +474,10 @@ export class SharedBackupController<T> {
         { trustedOwnerKeyId: record.trustedOwnerKeyId },
       );
       await this.persistHead(stored, record.trustedOwnerKeyId, record);
-      return result(stored, value, "loaded");
+      return {
+        dataset: result(stored, value, "loaded"),
+        owners: ownerSuccession(stored.envelope),
+      };
     });
   }
 

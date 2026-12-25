@@ -1,0 +1,262 @@
+{
+  "provenance": "Synthetic control-ledger owner-succession WebCrypto conformance vector",
+  "owners": [
+    {
+      "keyId": "Oxm_qqBxyhMqUAIv51hr0PO9_BjAcnK2imR05WcttkM",
+      "encryptionAlgorithm": "ECDH-P256",
+      "encryptionPublicKey": "BDo8CKbF90GUVrU4q1YCB2zAy5t0ckHyQrsyphTSp_Metu-KFVd2_Ko9sl084QKh8IVlridFCTVnX31DB31l80E",
+      "signatureAlgorithm": "ECDSA-P256-SHA256-P1363",
+      "signingPublicKey": "BE2Ep7NiLu0zPDtx4auo7aylY1Qo2xeMU2LKUUxUease70g3eWqz2Blk05qP4TcGQf-8s14i_QQCepbrOwKDT6M"
+    },
+    {
+      "keyId": "5Hor2C5JZWGBJ_oZi8DwJu1S1uLYgoApi6yDXXkJRMs",
+      "encryptionAlgorithm": "ECDH-P256",
+      "encryptionPublicKey": "BJZjr_DEGzxVadTHY-dXaGRs50p04MyH0c_mS8dbFpd1KAZAyFyqO4NEX5D6dTI17OxIljyOawMm5mciOI5HScA",
+      "signatureAlgorithm": "ECDSA-P256-SHA256-P1363",
+      "signingPublicKey": "BE901mmqeDitq8Ca0Q0CC9WDOaK6ZIDEyWNXYoFsPDQmhMyqQBYeSYOxGJ87Z4zSaxHdkN3ztkALnDxLGIEajZ8"
+    }
+  ],
+  "state": {
+    "schemaVersion": 1,
+    "kind": "sync-kit-sharing-control",
+    "profileId": "profile-succession",
+    "events": [
+      {
+        "schemaVersion": 1,
+        "kind": "sync-kit-sharing-control-event",
+        "eventId": "e0-genesis",
+        "profileId": "profile-succession",
+        "actorKeyId": "Oxm_qqBxyhMqUAIv51hr0PO9_BjAcnK2imR05WcttkM",
+        "sequence": 0,
+        "createdAt": "2026-12-24T12:00:00.000Z",
+        "type": "member-upsert",
+        "member": {
+          "publicKey": {
+            "keyId": "Oxm_qqBxyhMqUAIv51hr0PO9_BjAcnK2imR05WcttkM",
+            "encryptionAlgorithm": "ECDH-P256",
+            "encryptionPublicKey": "BDo8CKbF90GUVrU4q1YCB2zAy5t0ckHyQrsyphTSp_Metu-KFVd2_Ko9sl084QKh8IVlridFCTVnX31DB31l80E",
+            "signatureAlgorithm": "ECDSA-P256-SHA256-P1363",
+            "signingPublicKey": "BE2Ep7NiLu0zPDtx4auo7aylY1Qo2xeMU2LKUUxUease70g3eWqz2Blk05qP4TcGQf-8s14i_QQCepbrOwKDT6M"
+          },
+          "email": "owner@example.test"
+        },
+        "signature": "THlP12lHxLEEn3p6LJSUGqawMZ5WxCbjkmDxVvfSglwLq0MGX2ctlTayW6dreBSO-Y2zxDNTzsk_HY1zFsK-Ig"
+      },
+      {
+        "schemaVersion": 1,
+        "kind": "sync-kit-sharing-control-event",
+        "eventId": "e1-member",
+        "profileId": "profile-succession",
+        "actorKeyId": "Oxm_qqBxyhMqUAIv51hr0PO9_BjAcnK2imR05WcttkM",
+        "sequence": 1,
+        "createdAt": "2026-12-24T12:00:00.000Z",
+        "type": "member-upsert",
+        "member": {
+          "publicKey": {
+            "keyId": "xmTYzCz8D_0zdi7jntSt0FvnGpdBoQmi4B8_CdATYng",
+            "encryptionAlgorithm": "ECDH-P256",
+            "encryptionPublicKey": "BId9ih2J15te0hoyIJgQPLer8sdPQ4laxM1xyjKOvUBAWj1xKVh-tlUe5tkdb3Z7IHQFU881MCRTSTEs2z-gVZo",
+            "signatureAlgorithm": "ECDSA-P256-SHA256-P1363",
+            "signingPublicKey": "BJZGmfef1bRYk-UA1yzorczd2-ISOyNNb2Wd1rasuKlQIuAVFn9vrc4UVewx9v9eOtvbpaSnVBTxrqmtvlp4vjo"
+          },
+          "email": "member@example.test"
+        },
+        "signature": "ojdwue8knKdUutTqQfQnqEP1Kw-LDNdAJs02pRKW6HTtxCv7w1z6os47XqEYPPHTJzzUf5T36s9_1fDc2iqo3Q"
+      },
+      {
+        "schemaVersion": 1,
+        "kind": "sync-kit-sharing-control-event",
+        "eventId": "e2-altered",
+        "profileId": "profile-succession",
+        "actorKeyId": "Oxm_qqBxyhMqUAIv51hr0PO9_BjAcnK2imR05WcttkM",
+        "sequence": 2,
+        "createdAt": "2026-12-24T12:00:00.000Z",
+        "type": "member-upsert",
+        "member": {
+          "publicKey": {
+            "keyId": "xmTYzCz8D_0zdi7jntSt0FvnGpdBoQmi4B8_CdATYng",
+            "encryptionAlgorithm": "ECDH-P256",
+            "encryptionPublicKey": "BId9ih2J15te0hoyIJgQPLer8sdPQ4laxM1xyjKOvUBAWj1xKVh-tlUe5tkdb3Z7IHQFU881MCRTSTEs2z-gVZo",
+            "signatureAlgorithm": "ECDSA-P256-SHA256-P1363",
+            "signingPublicKey": "BJZGmfef1bRYk-UA1yzorczd2-ISOyNNb2Wd1rasuKlQIuAVFn9vrc4UVewx9v9eOtvbpaSnVBTxrqmtvlp4vjo"
+          },
+          "email": "attacker@example.test"
+        },
+        "signature": "RUKyE4P8ui-U5KvopPJQSqeiZOaf5lPBn-Kyy-49dJjqSy0lFlkL-NyDce_4OYX3eUPswYpho4DvxQEVO7ad5w"
+      },
+      {
+        "schemaVersion": 1,
+        "kind": "sync-kit-sharing-control-event",
+        "eventId": "e3-a-handover",
+        "profileId": "profile-succession",
+        "actorKeyId": "5Hor2C5JZWGBJ_oZi8DwJu1S1uLYgoApi6yDXXkJRMs",
+        "sequence": 3,
+        "createdAt": "2026-12-24T12:00:00.000Z",
+        "type": "member-upsert",
+        "member": {
+          "publicKey": {
+            "keyId": "5Hor2C5JZWGBJ_oZi8DwJu1S1uLYgoApi6yDXXkJRMs",
+            "encryptionAlgorithm": "ECDH-P256",
+            "encryptionPublicKey": "BJZjr_DEGzxVadTHY-dXaGRs50p04MyH0c_mS8dbFpd1KAZAyFyqO4NEX5D6dTI17OxIljyOawMm5mciOI5HScA",
+            "signatureAlgorithm": "ECDSA-P256-SHA256-P1363",
+            "signingPublicKey": "BE901mmqeDitq8Ca0Q0CC9WDOaK6ZIDEyWNXYoFsPDQmhMyqQBYeSYOxGJ87Z4zSaxHdkN3ztkALnDxLGIEajZ8"
+          },
+          "email": "owner@example.test"
+        },
+        "signature": "ehhO9DuAfOcKmmfFje62Le_ujyioUtAZFRVbWPZIYBgS2W3m8CdYwCwt7xe7MXlH4rCS_CuKNWRLDokJhdioqQ"
+      },
+      {
+        "schemaVersion": 1,
+        "kind": "sync-kit-sharing-control-event",
+        "eventId": "e3-b-same-moment",
+        "profileId": "profile-succession",
+        "actorKeyId": "Oxm_qqBxyhMqUAIv51hr0PO9_BjAcnK2imR05WcttkM",
+        "sequence": 3,
+        "createdAt": "2026-12-24T12:00:00.000Z",
+        "type": "member-upsert",
+        "member": {
+          "publicKey": {
+            "keyId": "Y_9Z1aTtkxanKxXvBWQ9zjIe1PbZTVL6LAPAmdSyAFI",
+            "encryptionAlgorithm": "ECDH-P256",
+            "encryptionPublicKey": "BBJTZ12_zhomP2bC8WtFz9lVi9WCVQK69BYynJvV019u3jEIAk6zsiTLLpjz9SJ3Gmf34SgEgYgoaTKRQoa-NFg",
+            "signatureAlgorithm": "ECDSA-P256-SHA256-P1363",
+            "signingPublicKey": "BAUOkAm3MOWeuuDzD5rFAd3-qo9Vc6pBqMD-XrDlsIE8lkeHjvh39tdAwpnesgiTnck0mP_rIQpEIg5b-fSuECw"
+          },
+          "email": "late@example.test"
+        },
+        "signature": "HqpmQJNjZgXpBnmg-tkOjY8H-5mZGbBf-aypWAe9AuSVvRtE_NUXX87jlQN2CGUHwvjNQwVC3jEzAODQVB5klg"
+      },
+      {
+        "schemaVersion": 1,
+        "kind": "sync-kit-sharing-control-event",
+        "eventId": "e4-announce",
+        "profileId": "profile-succession",
+        "actorKeyId": "5Hor2C5JZWGBJ_oZi8DwJu1S1uLYgoApi6yDXXkJRMs",
+        "sequence": 4,
+        "createdAt": "2026-12-24T12:00:00.000Z",
+        "type": "migration-announced",
+        "migration": {
+          "migrationId": "split",
+          "sourceDatasetIds": [
+            "profile"
+          ],
+          "targets": [
+            {
+              "datasetId": "profile-v2",
+              "fileId": "file-v2"
+            }
+          ],
+          "requiredAcks": [
+            {
+              "keyId": "xmTYzCz8D_0zdi7jntSt0FvnGpdBoQmi4B8_CdATYng",
+              "targetFileIds": [
+                "file-v2"
+              ]
+            }
+          ],
+          "mode": "hard-cutover"
+        },
+        "signature": "IcDUwau45Ucz-GuVv24V7bv7lDZGA2IlLCxXbfqxQN87cnQyetZZnZ6BRuaho0L5XMTXr99V6Gope3_fZvo2zA"
+      },
+      {
+        "schemaVersion": 1,
+        "kind": "sync-kit-sharing-control-event",
+        "eventId": "e5-a-close",
+        "profileId": "profile-succession",
+        "actorKeyId": "5Hor2C5JZWGBJ_oZi8DwJu1S1uLYgoApi6yDXXkJRMs",
+        "sequence": 5,
+        "createdAt": "2026-12-24T12:00:00.000Z",
+        "type": "migration-closed",
+        "migrationId": "split",
+        "forced": true,
+        "signature": "NXZFBBfrgVdUeeYDoMYzqUMiugGY0OTlAZlUwFNCE4YX7_odzv6Gidit-SXroiOcH_-BTXtM-h5odsB5DIvMCA"
+      },
+      {
+        "schemaVersion": 1,
+        "kind": "sync-kit-sharing-control-event",
+        "eventId": "e5-b-late-ack",
+        "profileId": "profile-succession",
+        "actorKeyId": "xmTYzCz8D_0zdi7jntSt0FvnGpdBoQmi4B8_CdATYng",
+        "sequence": 5,
+        "createdAt": "2026-12-24T12:00:00.000Z",
+        "type": "migration-acknowledged",
+        "migrationId": "split",
+        "openedFileIds": [
+          "file-v2"
+        ],
+        "signature": "tS3eJ8TKtnRiHA6kAs9LGVxXJd-n6POks_aJ7ms20pScpg6AvGQyVNHlxA7uctuE2EJFeRFWeyYPtOgu839o7w"
+      },
+      {
+        "schemaVersion": 1,
+        "kind": "sync-kit-sharing-control-event",
+        "eventId": "e6-former-owner",
+        "profileId": "profile-succession",
+        "actorKeyId": "Oxm_qqBxyhMqUAIv51hr0PO9_BjAcnK2imR05WcttkM",
+        "sequence": 6,
+        "createdAt": "2026-12-24T12:00:00.000Z",
+        "type": "member-upsert",
+        "member": {
+          "publicKey": {
+            "keyId": "yGolpG5QL1XTKLVr3TKj9k-_6UDwK09-GDRsxxomkaY",
+            "encryptionAlgorithm": "ECDH-P256",
+            "encryptionPublicKey": "BBqHQx1RZW7xOmBjhyGV_iJyocE5I4K76KC4mLiqDO49_6a1tjnd88KkJPqSGILWXFOL-MJuifbbsOMzgR96HxI",
+            "signatureAlgorithm": "ECDSA-P256-SHA256-P1363",
+            "signingPublicKey": "BNKgmq8lwD0m12eHpkRP4I20NKnDtEPqh7QsgP5b8aedo9lEMNFOpT694NTnmNUCdfzDbw5BSp5kKdiv_y1IpeY"
+          },
+          "email": "stranger@example.test"
+        },
+        "signature": "HgoXjecseY8xRmTZkvHL4U3LaokHEt6POp7Wc169iGTuXF-8M0kfR1dDpvDH8KVqFoiUNECBtDpsfctef4wKjA"
+      },
+      {
+        "schemaVersion": 1,
+        "kind": "sync-kit-sharing-control-event",
+        "eventId": "e7-stranger",
+        "profileId": "profile-succession",
+        "actorKeyId": "yGolpG5QL1XTKLVr3TKj9k-_6UDwK09-GDRsxxomkaY",
+        "sequence": 7,
+        "createdAt": "2026-12-24T12:00:00.000Z",
+        "type": "member-upsert",
+        "member": {
+          "publicKey": {
+            "keyId": "yGolpG5QL1XTKLVr3TKj9k-_6UDwK09-GDRsxxomkaY",
+            "encryptionAlgorithm": "ECDH-P256",
+            "encryptionPublicKey": "BBqHQx1RZW7xOmBjhyGV_iJyocE5I4K76KC4mLiqDO49_6a1tjnd88KkJPqSGILWXFOL-MJuifbbsOMzgR96HxI",
+            "signatureAlgorithm": "ECDSA-P256-SHA256-P1363",
+            "signingPublicKey": "BNKgmq8lwD0m12eHpkRP4I20NKnDtEPqh7QsgP5b8aedo9lEMNFOpT694NTnmNUCdfzDbw5BSp5kKdiv_y1IpeY"
+          },
+          "email": "stranger@example.test"
+        },
+        "signature": "29By0uA8V1v60hVibDqbZePu-eQ98niQZ5sarLzk6y2-yCIeagzxwCTbRcHQuvvz55w2RLaP1SHWnGV3VOl-ow"
+      }
+    ]
+  },
+  "invalidEventIds": [
+    "e2-altered",
+    "e7-stranger"
+  ],
+  "expected": {
+    "ownerKeyId": "Oxm_qqBxyhMqUAIv51hr0PO9_BjAcnK2imR05WcttkM",
+    "currentOwnerKeyId": "5Hor2C5JZWGBJ_oZi8DwJu1S1uLYgoApi6yDXXkJRMs",
+    "memberKeyIds": [
+      "Oxm_qqBxyhMqUAIv51hr0PO9_BjAcnK2imR05WcttkM",
+      "xmTYzCz8D_0zdi7jntSt0FvnGpdBoQmi4B8_CdATYng",
+      "5Hor2C5JZWGBJ_oZi8DwJu1S1uLYgoApi6yDXXkJRMs",
+      "Y_9Z1aTtkxanKxXvBWQ9zjIe1PbZTVL6LAPAmdSyAFI"
+    ],
+    "memberEmail": "member@example.test",
+    "closedMigrationIds": [
+      "split"
+    ],
+    "acknowledgedKeyIds": [],
+    "harmlessEventIds": [
+      "e5-b-late-ack",
+      "e6-former-owner"
+    ],
+    "rejectedEventIds": [
+      "e2-altered",
+      "e5-b-late-ack",
+      "e6-former-owner",
+      "e7-stranger"
+    ]
+  }
+}

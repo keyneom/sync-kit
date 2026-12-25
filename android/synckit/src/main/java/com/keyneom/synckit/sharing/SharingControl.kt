@@ -2,8 +2,10 @@ package com.keyneom.synckit.sharing
 
 import com.keyneom.synckit.core.SyncKitError
 import com.keyneom.synckit.core.SyncKitErrorCode
+import com.keyneom.synckit.core.SyncKitErrorReason
 import com.keyneom.synckit.crypto.Base64Url
 import com.keyneom.synckit.crypto.CanonicalJson
+import com.keyneom.synckit.crypto.rejectNewerVersion
 import java.time.Instant
 import java.util.UUID
 import kotlinx.serialization.json.JsonArray
@@ -22,6 +24,9 @@ import kotlinx.serialization.json.put
 
 const val SHARING_CONTROL_KIND = "sync-kit-sharing-control"
 const val SHARING_CONTROL_EVENT_KIND = "sync-kit-sharing-control-event"
+
+/** JavaScript's largest exact integer, so both platforms accept the same events. */
+private const val MAX_CONTROL_SEQUENCE = 9_007_199_254_740_991L
 
 data class SharingControlMemberV1(
     val publicKey: SharingPublicKeyV1,
@@ -113,13 +118,38 @@ data class SharingControlStateV1(
     val events: List<SharingControlEventV1>,
 )
 
+/** What one invalid event does to the ledger. */
+enum class SharingControlInvalidEvents {
+    /** Refuse the whole ledger. The default. */
+    REJECT,
+
+    /** Leave the event out and list it in [VerifiedSharingControlStateV1.rejectedEvents]. */
+    SKIP,
+}
+
+/** An event a reader left out of the verified result, and why. */
+data class RejectedSharingControlEventV1(
+    val event: SharingControlEventV1,
+    val error: SyncKitError,
+)
+
 data class VerifiedSharingControlStateV1(
     val state: SharingControlStateV1,
+    /** The key that started the ledger. */
     val ownerKeyId: String,
     val members: Map<String, SharingControlMemberV1>,
     val migrations: Map<String, SharingControlMigrationV1>,
     val acknowledgements: Map<String, Map<String, SharingControlMigrationAcknowledgedEventV1>>,
     val closedMigrations: Set<String>,
+    /** The key that owns the dataset now: the last of the verified owners. */
+    val currentOwnerKeyId: String = ownerKeyId,
+    /**
+     * Events that had no effect. With [SharingControlInvalidEvents.REJECT] this
+     * holds only what well-behaved apps can write at a bad moment: an
+     * acknowledgement after its migration closed, or a former owner's event
+     * after the handover.
+     */
+    val rejectedEvents: List<RejectedSharingControlEventV1> = emptyList(),
 )
 
 data class SharingControlMigrationStatusV1(
@@ -148,8 +178,9 @@ fun createSharingControlCodec(): SharedBackupControllerCodec<SharingControlState
 
 fun parseSharingControlStateV1(value: JsonElement): SharingControlStateV1 {
     val state = objectValue(value, "control state")
-    exact(state.long("schemaVersion"), 1L, "control state schemaVersion")
     exact(state.string("kind"), SHARING_CONTROL_KIND, "control state kind")
+    rejectNewerVersion(state.long("schemaVersion"), 1, "sharing control ledger")
+    exact(state.long("schemaVersion"), 1L, "control state schemaVersion")
     val profileId = nonEmpty(state.string("profileId"), "control state profileId")
     val events = state.array("events").map(::parseSharingControlEventV1)
     if (events.any { it.profileId != profileId }) compatibility("A control event belongs to another profile.")
@@ -159,13 +190,14 @@ fun parseSharingControlStateV1(value: JsonElement): SharingControlStateV1 {
 
 fun parseSharingControlEventV1(value: JsonElement): SharingControlEventV1 {
     val event = objectValue(value, "control event")
-    exact(event.long("schemaVersion"), 1L, "control event schemaVersion")
     exact(event.string("kind"), SHARING_CONTROL_EVENT_KIND, "control event kind")
+    rejectNewerVersion(event.long("schemaVersion"), 1, "control event")
+    exact(event.long("schemaVersion"), 1L, "control event schemaVersion")
     val eventId = nonEmpty(event.string("eventId"), "control event eventId")
     val profileId = nonEmpty(event.string("profileId"), "control event profileId")
     val actorKeyId = nonEmpty(event.string("actorKeyId"), "control event actorKeyId")
     val sequence = event.long("sequence")
-    if (sequence < 0) compatibility("control event sequence must be a non-negative integer.")
+    if (sequence !in 0..MAX_CONTROL_SEQUENCE) compatibility("control event sequence must be a non-negative integer.")
     val createdAt = nonEmpty(event.string("createdAt"), "control event createdAt")
     try { Instant.parse(createdAt) } catch (_: Exception) { compatibility("control event createdAt must be an ISO timestamp.") }
     val signature = nonEmpty(event.string("signature"), "control event signature")
@@ -188,7 +220,13 @@ fun parseSharingControlEventV1(value: JsonElement): SharingControlEventV1 {
             nonEmpty(event.string("migrationId"), "control close migrationId"),
             event.optionalBoolean("forced", "control close forced"),
         )
-        else -> compatibility("Unsupported control event type.")
+        // Every version so far has kept schemaVersion 1, so a new type is what
+        // an older app sees first.
+        else -> throw SyncKitError(
+            SyncKitErrorCode.COMPATIBILITY,
+            "The ledger holds a control event type this app does not know. Update the app to open it.",
+            reason = SyncKitErrorReason.NEWER_VERSION,
+        )
     }
 }
 
@@ -210,34 +248,102 @@ fun mergeSharingControlStates(
     return SharingControlStateV1(profileId = left.profileId, events = sortControlEvents(events.values.toList()))
 }
 
+/**
+ * Checks every event's signature and authority and derives the ledger's state.
+ *
+ * [trustedOwnerKeyId] is the dataset's pinned first owner; the ledger must have
+ * been started by it. [owners] is every key that has owned the dataset, oldest
+ * first, from [SharedBackupController.loadDatasetWithOwners]; without it only
+ * the ledger's first owner may publish owner events.
+ *
+ * Owner events may be signed by any key in [owners], in that order: once a
+ * later owner has published, an earlier one no longer can. Events carry no
+ * proof of when they were signed, so a former owner who can still write the
+ * file could add an event that sorts before the handover.
+ *
+ * An event that cannot be parsed still fails the whole ledger, because it may
+ * come from a newer version whose meaning this one would silently lose.
+ */
 fun verifySharingControlStateV1(
     input: SharingControlStateV1,
     trustedOwnerKeyId: String? = null,
+    owners: List<SharingPublicKeyV1> = emptyList(),
+    invalidEvents: SharingControlInvalidEvents = SharingControlInvalidEvents.REJECT,
 ): VerifiedSharingControlStateV1 {
     val state = parseSharingControlStateV1(sharingControlStateToJson(input))
-    val members = linkedMapOf<String, SharingControlMemberV1>()
+    val rejected = mutableListOf<RejectedSharingControlEventV1>()
+    fun reject(event: SharingControlEventV1, error: Exception) {
+        if (invalidEvents != SharingControlInvalidEvents.SKIP) throw error
+        rejected += RejectedSharingControlEventV1(
+            event,
+            error as? SyncKitError
+                ?: SyncKitError(SyncKitErrorCode.CRYPTO, "Control event ${event.eventId} could not be verified.", error),
+        )
+    }
+
+    val trustedOwner = trustedOwnerKeyId ?: owners.firstOrNull()?.keyId
+    var genesisIndex = -1
+    for ((index, event) in state.events.withIndex()) {
+        try {
+            verifyControlGenesis(event, trustedOwner)
+            genesisIndex = index
+            break
+        } catch (error: Exception) {
+            // Nothing can be trusted without a valid first event, so running
+            // out of candidates fails even when invalid events are skipped.
+            if (event.sequence != 0L || index == state.events.lastIndex) throw error
+            reject(event, error)
+        }
+    }
+    val genesis = state.events.getOrNull(genesisIndex) as? SharingControlMemberUpsertEventV1
+        ?: throw invalidControlGenesis()
+    val ownerKeyId = genesis.actorKeyId
+    val succession = owners.ifEmpty { listOf(genesis.member.publicKey) }
+    if (succession.first().keyId != ownerKeyId) throw untrustedControlOwner()
+
+    val members = linkedMapOf(ownerKeyId to genesis.member)
     val migrations = linkedMapOf<String, SharingControlMigrationV1>()
     val acknowledgements = linkedMapOf<String, MutableMap<String, SharingControlMigrationAcknowledgedEventV1>>()
     val closed = linkedSetOf<String>()
-    val genesis = state.events.firstOrNull()
-    if (genesis !is SharingControlMemberUpsertEventV1 || genesis.sequence != 0L || genesis.actorKeyId != genesis.member.publicKey.keyId) {
-        throw SyncKitError(SyncKitErrorCode.AUTHORIZATION, "The first control event must be a self-signed owner member record.")
+    // How far along the succession the ledger has moved, and where it got there.
+    var ownerIndex = 0
+    var ownerSince = genesis.sequence
+
+    /** Throws for anyone who never owned the dataset; false for a former owner's late event. */
+    fun actsAsOwner(event: SharingControlEventV1, action: String): Boolean {
+        val wasOwner = succession.take(ownerIndex).any { it.keyId == event.actorKeyId }
+        // Two owners can take the same sequence when a handover and the earlier
+        // owner's last event are written at the same moment.
+        if (wasOwner && event.sequence == ownerSince) return true
+        val next = succession.withIndex().firstOrNull { (index, owner) ->
+            index >= ownerIndex && owner.keyId == event.actorKeyId
+        }?.index
+        if (next != null) {
+            if (next > ownerIndex) {
+                ownerIndex = next
+                ownerSince = event.sequence
+            }
+            return true
+        }
+        val error = SyncKitError(SyncKitErrorCode.AUTHORIZATION, "Only the control owner may $action.")
+        if (!wasOwner) throw error
+        // An app that has not noticed the handover yet can still write this.
+        rejected += RejectedSharingControlEventV1(event, error)
+        return false
     }
-    val ownerKeyId = genesis.actorKeyId
-    if (trustedOwnerKeyId != null && ownerKeyId != trustedOwnerKeyId) {
-        throw SyncKitError(SyncKitErrorCode.AUTHORIZATION, "The control ledger owner does not match the pinned dataset owner.")
-    }
-    for (event in state.events) {
-        val actor = members[event.actorKeyId] ?: if (event === genesis) genesis.member else null
+
+    fun apply(event: SharingControlEventV1) {
+        val publicKey = members[event.actorKeyId]?.publicKey
+            ?: succession.find { it.keyId == event.actorKeyId }
             ?: throw SyncKitError(SyncKitErrorCode.AUTHORIZATION, "Control event ${event.eventId} has an unknown actor.")
-        verifyControlEvent(event, actor.publicKey)
+        verifyControlEvent(event, publicKey)
         when (event) {
             is SharingControlMemberUpsertEventV1 -> {
-                ownerOnly(event.actorKeyId, ownerKeyId, "publish membership records")
+                if (!actsAsOwner(event, "publish membership records")) return
                 members[event.member.publicKey.keyId] = event.member
             }
             is SharingControlMigrationAnnouncedEventV1 -> {
-                ownerOnly(event.actorKeyId, ownerKeyId, "announce a migration")
+                if (!actsAsOwner(event, "announce a migration")) return
                 if (migrations.containsKey(event.migration.migrationId)) {
                     throw SyncKitError(SyncKitErrorCode.CONFLICT, "Migration ${event.migration.migrationId} was announced twice.")
                 }
@@ -251,14 +357,21 @@ fun verifySharingControlStateV1(
                     ?: throw SyncKitError(SyncKitErrorCode.STATE, "Acknowledgement references unknown migration ${event.migrationId}.")
                 val requirement = migration.requiredAcks.find { it.keyId == event.actorKeyId }
                     ?: throw SyncKitError(SyncKitErrorCode.AUTHORIZATION, "This member is not required to acknowledge the migration.")
-                if (event.migrationId in closed) throw SyncKitError(SyncKitErrorCode.STATE, "A closed migration cannot receive another acknowledgement.")
                 requireExactPickerFiles(requirement, event.openedFileIds)
+                if (event.migrationId in closed) {
+                    // Valid, just late: the owner force-closed while it was being written.
+                    rejected += RejectedSharingControlEventV1(
+                        event,
+                        SyncKitError(SyncKitErrorCode.STATE, "A closed migration cannot receive another acknowledgement."),
+                    )
+                    return
+                }
                 acknowledgements.getOrPut(event.migrationId) { linkedMapOf() }[event.actorKeyId] = event
             }
             is SharingControlMigrationClosedEventV1 -> {
                 val migration = migrations[event.migrationId]
                     ?: throw SyncKitError(SyncKitErrorCode.STATE, "Close references unknown migration ${event.migrationId}.")
-                ownerOnly(event.actorKeyId, ownerKeyId, "close a migration")
+                if (!actsAsOwner(event, "close a migration")) return
                 val pending = migration.requiredAcks.filter { acknowledgements[event.migrationId]?.containsKey(it.keyId) != true }
                 if (pending.isNotEmpty() && event.forced != true) {
                     throw SyncKitError(SyncKitErrorCode.STATE, "A migration cannot close before every required acknowledgement arrives.")
@@ -267,14 +380,53 @@ fun verifySharingControlStateV1(
             }
         }
     }
-    return VerifiedSharingControlStateV1(state, ownerKeyId, members, migrations, acknowledgements, closed)
+
+    for (event in state.events.drop(genesisIndex + 1)) {
+        try {
+            apply(event)
+        } catch (error: Exception) {
+            reject(event, error)
+        }
+    }
+    return VerifiedSharingControlStateV1(
+        state = state,
+        ownerKeyId = ownerKeyId,
+        members = members,
+        migrations = migrations,
+        acknowledgements = acknowledgements,
+        closedMigrations = closed,
+        currentOwnerKeyId = succession.last().keyId,
+        rejectedEvents = rejected,
+    )
 }
+
+private fun verifyControlGenesis(event: SharingControlEventV1, trustedOwnerKeyId: String?) {
+    if (event !is SharingControlMemberUpsertEventV1 || event.sequence != 0L || event.actorKeyId != event.member.publicKey.keyId) {
+        throw invalidControlGenesis()
+    }
+    if (trustedOwnerKeyId != null && event.actorKeyId != trustedOwnerKeyId) throw untrustedControlOwner()
+    verifyControlEvent(event, event.member.publicKey)
+}
+
+private fun invalidControlGenesis() =
+    SyncKitError(SyncKitErrorCode.AUTHORIZATION, "The first control event must be a self-signed owner member record.")
+
+private fun untrustedControlOwner() =
+    SyncKitError(SyncKitErrorCode.AUTHORIZATION, "The control ledger owner does not match the pinned dataset owner.")
 
 fun missingSharingControlPickerFiles(
     requirement: SharingControlMigrationRequirementV1,
     openedFileIds: Collection<String>,
 ): List<String> = requirement.targetFileIds.filterNot(openedFileIds.toSet()::contains)
 
+/**
+ * @param invalidEvents What one invalid event does to the ledger.
+ * @param allowOwnerSuccession Let the dataset's current owner publish after a
+ * key rotation or an ownership transfer. Reading such a ledger always works
+ * from this release on, but sync-kit 0.5.0 and earlier refuse the whole ledger
+ * once it holds an event signed by the new owner key. Turn this on only when
+ * every participant runs a newer version. Off by default.
+ */
 class SharingControlDataset(
     private val controller: SharedBackupController<SharingControlStateV1>,
     private val datasetId: String,
@@ -283,6 +435,8 @@ class SharingControlDataset(
     private val now: () -> Instant = Instant::now,
     private val randomUuid: () -> String = { UUID.randomUUID().toString() },
     private val maxPublishAttempts: Int = 3,
+    private val invalidEvents: SharingControlInvalidEvents = SharingControlInvalidEvents.REJECT,
+    private val allowOwnerSuccession: Boolean = false,
 ) {
     init {
         require(datasetId.isNotBlank()) { "control datasetId must not be empty." }
@@ -297,8 +451,8 @@ class SharingControlDataset(
     }
 
     suspend fun read(): VerifiedSharingControlStateV1 {
-        val trust = controller.getDatasetTrust(datasetId)
-        return verifySharingControlStateV1(controller.loadDataset(datasetId).value, trust.trustedOwnerKeyId)
+        val loaded = controller.loadDatasetWithOwners(datasetId)
+        return verifySharingControlStateV1(loaded.dataset.value, owners = loaded.owners, invalidEvents = invalidEvents)
     }
 
     suspend fun addMember(member: SharingControlMemberV1): SharedDatasetResult<SharingControlStateV1> =
@@ -375,13 +529,13 @@ class SharingControlDataset(
         var lastError: Throwable? = null
         repeat(maxPublishAttempts) { attempt ->
             try {
-                val loaded = controller.loadDataset(datasetId)
-                val trust = controller.getDatasetTrust(datasetId)
-                val verified = verifySharingControlStateV1(loaded.value, trust.trustedOwnerKeyId)
+                val verified = read()
                 val current = identity()
                 authorize(verified, current)
-                val sequence = (loaded.value.events.maxOfOrNull { it.sequence } ?: -1L) + 1L
-                val next = loaded.value.copy(events = loaded.value.events + build(current, sequence))
+                // An event nobody accepts must not be able to use up the sequence.
+                val rejected = verified.rejectedEvents.map { it.event.eventId }.toSet()
+                val sequence = verified.state.events.filter { it.eventId !in rejected }.maxOf { it.sequence } + 1L
+                val next = verified.state.copy(events = verified.state.events + build(current, sequence))
                 // The control ledger has no local mirror: its state is derived
                 // entirely from the signed remote events, so `read` hands the
                 // freshly built event list straight to the merge and `apply`
@@ -419,8 +573,14 @@ class SharingControlDataset(
     }
 
     private fun requireOwner(verified: VerifiedSharingControlStateV1, current: SharingIdentity) {
-        if (verified.ownerKeyId != current.publicKey.keyId) {
+        if (verified.currentOwnerKeyId != current.publicKey.keyId) {
             throw SyncKitError(SyncKitErrorCode.AUTHORIZATION, "Only the control owner may perform this operation.")
+        }
+        if (verified.currentOwnerKeyId != verified.ownerKeyId && !allowOwnerSuccession) {
+            throw SyncKitError(
+                SyncKitErrorCode.AUTHORIZATION,
+                "The control owner's key has changed, and sync-kit 0.5.0 and earlier cannot read what the new key publishes. Set allowOwnerSuccession once every participant runs a newer version.",
+            )
         }
     }
 }
@@ -452,10 +612,6 @@ private fun requireExactPickerFiles(requirement: SharingControlMigrationRequirem
     if (opened.any { it !in requirement.targetFileIds }) {
         throw SyncKitError(SyncKitErrorCode.STATE, "Migration acknowledgement includes an unexpected Picker file.")
     }
-}
-
-private fun ownerOnly(actor: String, owner: String, action: String) {
-    if (actor != owner) throw SyncKitError(SyncKitErrorCode.AUTHORIZATION, "Only the control owner may $action.")
 }
 
 private fun parseControlMember(value: JsonElement): SharingControlMemberV1 {

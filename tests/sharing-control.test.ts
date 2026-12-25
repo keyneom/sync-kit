@@ -5,6 +5,8 @@ import {
   createSharingControlCodec,
   createSharingControlDataset,
   verifySharingControlStateV1,
+  type SharingControlDatasetOptions,
+  type SharingControlEventV1,
   type SharingControlStateV1,
 } from "../src/sharing/control.js";
 import {
@@ -15,6 +17,7 @@ import {
 import type {
   SharedBackupEnvelopeV1,
   SharingInvitationV1,
+  SharingPublicKeyV1,
 } from "../src/sharing/index.js";
 import type {
   SharedBackupStorage,
@@ -220,7 +223,186 @@ describe("sharing control dataset", () => {
       }),
     ).rejects.toMatchObject({ code: "crypto" });
   });
+
+  describe("owner succession and invalid events", () => {
+    const fixture = JSON.parse(readFileSync(
+      new URL("../fixtures/sharing-v1/control-owner-succession.json", import.meta.url),
+      "utf8",
+    )) as {
+      owners: SharingPublicKeyV1[];
+      state: SharingControlStateV1;
+      invalidEventIds: string[];
+      expected: {
+        ownerKeyId: string;
+        currentOwnerKeyId: string;
+        memberKeyIds: string[];
+        memberEmail: string;
+        closedMigrationIds: string[];
+        acknowledgedKeyIds: string[];
+        harmlessEventIds: string[];
+        rejectedEventIds: string[];
+      };
+    };
+    const withoutInvalid: SharingControlStateV1 = {
+      ...fixture.state,
+      events: fixture.state.events.filter((event) => !fixture.invalidEventIds.includes(event.eventId)),
+    };
+
+    it("matches the fixed Kotlin owner-succession vector", async () => {
+      const { expected, owners, state } = fixture;
+      const skipped = await verifySharingControlStateV1(state, crypto, { owners, invalidEvents: "skip" });
+      expect(skipped.ownerKeyId).toBe(expected.ownerKeyId);
+      expect(skipped.currentOwnerKeyId).toBe(expected.currentOwnerKeyId);
+      expect([...skipped.members.keys()]).toEqual(expected.memberKeyIds);
+      expect(skipped.members.get(expected.memberKeyIds[1] ?? "")?.email).toBe(expected.memberEmail);
+      expect([...skipped.closedMigrations]).toEqual(expected.closedMigrationIds);
+      expect([...(skipped.acknowledgements.get("split")?.keys() ?? [])]).toEqual(expected.acknowledgedKeyIds);
+      expect(rejectedIds(skipped)).toEqual(expected.rejectedEventIds);
+
+      await expect(verifySharingControlStateV1(state, crypto, { owners })).rejects.toMatchObject({ code: "crypto" });
+      const strict = await verifySharingControlStateV1(withoutInvalid, crypto, { owners });
+      expect([...strict.members.keys()]).toEqual(expected.memberKeyIds);
+      expect(rejectedIds(strict)).toEqual(expected.harmlessEventIds);
+    });
+
+    it("accepts a later owner only when the dataset's own history names it", async () => {
+      await expect(verifySharingControlStateV1(withoutInvalid)).rejects.toMatchObject({ code: "authorization" });
+      await expect(
+        verifySharingControlStateV1(withoutInvalid, crypto, { owners: [...fixture.owners].reverse() }),
+      ).rejects.toMatchObject({ code: "authorization" });
+    });
+
+    it("skips events that sort before the owner's first one, but never a missing first one", async () => {
+      const genesis = fixture.state.events[0];
+      if (genesis?.type !== "member-upsert") throw new Error("Expected owner event.");
+      const forged: SharingControlEventV1 = { ...genesis, eventId: "a-forged" };
+      const options = { owners: fixture.owners, invalidEvents: "skip" as const };
+      const verified = await verifySharingControlStateV1(
+        { ...fixture.state, events: [forged, genesis] },
+        crypto,
+        options,
+      );
+      expect(rejectedIds(verified)).toEqual(["a-forged"]);
+      await expect(
+        verifySharingControlStateV1({ ...fixture.state, events: [forged] }, crypto, options),
+      ).rejects.toMatchObject({ code: "crypto" });
+    });
+
+    it("lets an owner manage the ledger after rotating their key, once allowed", async () => {
+      const setup = await enrolledLedger();
+      const replacement = await createWebCryptoSharingIdentity();
+      await setup.ownerData.rotateLocalKey(replacement, [CONTROL_DATASET_ID]);
+      const added = await createWebCryptoSharingIdentity();
+      const member = { publicKey: added.publicKey, email: "added@example.test" };
+
+      // 0.5.0 readers would refuse the whole ledger, so this is opt-in.
+      const careful = setup.ledger(replacement, setup.ownerRegistry, "careful");
+      await expect(careful.read()).resolves.toMatchObject({
+        ownerKeyId: setup.owner.publicKey.keyId,
+        currentOwnerKeyId: replacement.publicKey.keyId,
+      });
+      await expect(careful.addMember(member)).rejects.toThrow("allowOwnerSuccession");
+
+      // A reinstalled app has no registry record and pins the dataset again.
+      const registry = new MemorySharedBackupRegistry();
+      await payloadController(replacement, setup.transport, registry, setup.codec)
+        .adoptDataset(CONTROL_DATASET_ID, { requireOwned: true });
+      const rotated = setup.ledger(replacement, registry, "rotated", { allowOwnerSuccession: true });
+      await rotated.synchronizeMembers();
+      await rotated.addMember(member);
+
+      const seen = await setup.ledger(setup.recipient, setup.recipientRegistry, "reader").read();
+      expect([...seen.members.keys()]).toEqual(expect.arrayContaining([
+        replacement.publicKey.keyId,
+        setup.recipient.publicKey.keyId,
+        added.publicKey.keyId,
+      ]));
+      expect(seen.rejectedEvents).toEqual([]);
+      await expect(
+        setup.ledger(setup.recipient, setup.recipientRegistry, "writer", { allowOwnerSuccession: true })
+          .addMember(member),
+      ).rejects.toMatchObject({ code: "authorization" });
+    });
+
+    it("keeps working around an invalid event when asked to skip", async () => {
+      const setup = await enrolledLedger();
+      const stranger = await createWebCryptoSharingIdentity();
+      const strict = setup.ledger(setup.owner, setup.ownerRegistry, "strict");
+      const { state } = await strict.read();
+      const template = state.events[0];
+      if (template?.type !== "member-upsert") throw new Error("Expected owner event.");
+      const bogus: SharingControlEventV1 = {
+        ...template,
+        eventId: "bogus",
+        // Would leave no room for another event if it counted.
+        sequence: Number.MAX_SAFE_INTEGER,
+        member: { publicKey: { ...stranger.publicKey, signingPublicKey: "AA" } },
+      };
+      await setup.controller(setup.recipient, setup.recipientRegistry, "bogus").syncDataset(CONTROL_DATASET_ID, {
+        read: () => ({ ...state, events: [...state.events, bogus] }),
+        apply: (merged) => merged,
+      });
+
+      await expect(strict.read()).rejects.toMatchObject({ code: "crypto" });
+      const tolerant = setup.ledger(setup.owner, setup.ownerRegistry, "tolerant", { invalidEvents: "skip" });
+      expect(rejectedIds(await tolerant.read())).toEqual(["bogus"]);
+      await tolerant.addMember({ publicKey: stranger.publicKey });
+      const after = await tolerant.read();
+      expect(after.members.has(stranger.publicKey.keyId)).toBe(true);
+      expect(rejectedIds(after)).toEqual(["bogus"]);
+    });
+  });
 });
+
+function rejectedIds(verified: { rejectedEvents: { event: SharingControlEventV1 }[] }): string[] {
+  return verified.rejectedEvents.map(({ event }) => event.eventId);
+}
+
+/** A control dataset with an owner and one enrolled writer. */
+async function enrolledLedger() {
+  const owner = await createWebCryptoSharingIdentity();
+  const recipient = await createWebCryptoSharingIdentity();
+  const transport = new ControlTransport();
+  const ownerRegistry = new MemorySharedBackupRegistry();
+  const recipientRegistry = new MemorySharedBackupRegistry();
+  const codec = createSharingControlCodec();
+  const controller = (
+    identity: WebCryptoSharingIdentity,
+    registry: MemorySharedBackupRegistry,
+    prefix: string,
+  ) => createSharedBackupController({
+    appId: "fixture-app",
+    codec,
+    identity: async () => identity,
+    transport,
+    registry,
+    randomUUID: idFactory(`${prefix}-controller`),
+  });
+  const ledger = (
+    identity: WebCryptoSharingIdentity,
+    registry: MemorySharedBackupRegistry,
+    prefix: string,
+    options: Pick<SharingControlDatasetOptions, "invalidEvents" | "allowOwnerSuccession"> = {},
+  ) => createSharingControlDataset({
+    controller: controller(identity, registry, prefix),
+    datasetId: CONTROL_DATASET_ID,
+    profileId: "profile-1",
+    identity: async () => identity,
+    randomUUID: idFactory(`${prefix}-event`),
+    ...options,
+  });
+  const ownerData = payloadController(owner, transport, ownerRegistry, codec);
+  const first = ledger(owner, ownerRegistry, "first");
+  await first.create({ email: "owner@example.test" });
+  await ownerData.addDatasetParticipant({
+    datasetId: CONTROL_DATASET_ID,
+    participant: { publicKey: recipient.publicKey, role: "writer" },
+    emailAddress: "recipient@example.test",
+  });
+  await first.synchronizeMembers();
+  await payloadController(recipient, transport, recipientRegistry, codec).adoptDataset(CONTROL_DATASET_ID);
+  return { owner, recipient, transport, ownerRegistry, recipientRegistry, codec, controller, ledger, ownerData };
+}
 
 function payloadController(
   identity: WebCryptoSharingIdentity,

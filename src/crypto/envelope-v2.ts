@@ -67,6 +67,7 @@ export function parseSyncEnvelopeV2(
     throw new SyncKitError(
       "compatibility",
       `This ${profile.appId} snapshot is version 2; add 2 to the profile's readVersions to read it.`,
+      { reason: "newer-version" },
     );
   }
   const fail = (): never => {

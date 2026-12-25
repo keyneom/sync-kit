@@ -5,6 +5,7 @@ import type {
   SyncCodec,
 } from "../core/types.js";
 import { SyncKitError, asSyncKitError } from "../core/errors.js";
+import { rejectNewerVersion } from "../core/format-version.js";
 import { base64UrlToBytes, bytesToBase64Url } from "./base64url.js";
 import {
   newSnapshotMaterialV2,
@@ -83,7 +84,9 @@ export function parseSyncEnvelopeV1(
       { cause: error },
     );
   }
-  if ((parsed as { schemaVersion?: unknown }).schemaVersion === 2) {
+  const version = (parsed as { schemaVersion?: unknown } | null | undefined)?.schemaVersion;
+  rejectNewerVersion(version, 2, `${profile.appId} snapshot`);
+  if (version === 2) {
     return parseSyncEnvelopeV2(parsed, profile);
   }
   if (

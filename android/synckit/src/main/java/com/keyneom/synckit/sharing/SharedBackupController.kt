@@ -32,6 +32,12 @@ data class SharedDatasetResult<T>(
     val outcome: String,
 )
 
+/** A loaded dataset and every key that has owned it, oldest first. */
+data class SharedDatasetWithOwners<T>(
+    val dataset: SharedDatasetResult<T>,
+    val owners: List<SharingPublicKeyV1>,
+)
+
 /**
  * Read-modify-write hooks for [SharedBackupController.syncDataset].
  *
@@ -337,7 +343,16 @@ class SharedBackupController<T>(
         }
     }
 
-    suspend fun loadDataset(datasetId: String): SharedDatasetResult<T> = serialized {
+    suspend fun loadDataset(datasetId: String): SharedDatasetResult<T> =
+        loadDatasetWithOwners(datasetId).dataset
+
+    /**
+     * Loads a dataset together with every key that has owned it, oldest first,
+     * as its verified access history proves. The last one is the current
+     * owner. The control ledger uses this to follow a key rotation or a
+     * transfer.
+     */
+    suspend fun loadDatasetWithOwners(datasetId: String): SharedDatasetWithOwners<T> = serialized {
         val stored = readDatasetById(datasetId)
         val record = requiredRegistry(datasetId)
         verifyHead(stored, record)
@@ -349,7 +364,7 @@ class SharedBackupController<T>(
             VerifySharedBackupOptions(trustedOwnerKeyId = record.trustedOwnerKeyId),
         )
         persistHead(stored, record.trustedOwnerKeyId, record)
-        result(stored, value, "loaded")
+        SharedDatasetWithOwners(result(stored, value, "loaded"), SharingCrypto.ownerSuccession(stored.envelope))
     }
 
     /**

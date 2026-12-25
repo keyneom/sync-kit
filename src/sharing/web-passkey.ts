@@ -1,4 +1,5 @@
 import { SyncKitError, asSyncKitError } from "../core/errors.js";
+import { rejectNewerVersion } from "../core/format-version.js";
 import {
   base64UrlToBytes,
   bytesToBase64Url,
@@ -383,6 +384,9 @@ export function parseProtectedSharingIdentityV1(
     );
   }
   const record = value as Record<string, unknown>;
+  if (record.kind === PROTECTED_SHARING_IDENTITY_KIND) {
+    rejectNewerVersion(record.schemaVersion, 1, "protected sharing identity");
+  }
   if (
     record.schemaVersion !== 1 ||
     record.kind !== PROTECTED_SHARING_IDENTITY_KIND

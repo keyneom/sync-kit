@@ -33,7 +33,8 @@ Clinic", or "Sarah's EasyBC".
   provenance checks, per-dataset permissions.
 - Browser adapters: OAuth token reuse, Picker, Open-with state parsing,
   passkey-encrypted sharing identities (optional IndexedDB ciphertext store).
-- Standardized errors and operation serialization.
+- Standardized errors and operation serialization, including telling a file from
+  a newer version apart from a damaged one.
 - Invoking the consumer's `read` inside the serialized turn, and verifying that
   the consumer's `apply` actually committed the merged value.
 - Optional override hooks: `folderName`, `selectedAppFolderId`, `parentFolderId`
@@ -225,6 +226,32 @@ new ones: without `accessHistoryPin`, syncing still works but an older access
 history can restore someone who was removed. Keep the record as one JSON value,
 or add a test that a full record survives a save and load.
 `IndexedDbSharedBackupRegistry` already stores the whole record.
+
+## When a file needs a newer app
+
+A file, link, or ledger written by a newer version is refused, never rewritten.
+The error keeps its `compatibility` code and also carries the reason
+`newer-version`, so an app can say "update the app" instead of "this file is
+damaged":
+
+```ts
+import { isNewerVersionError } from "@keyneom/sync-kit/core";
+
+try {
+  await controller.syncDataset(datasetId, mutator);
+} catch (error) {
+  if (isNewerVersionError(error)) showUpdatePrompt();
+  else throw error;
+}
+```
+
+On Android use `error.isNewerVersionError`. The check covers shared backups,
+private snapshots, invitations, key responses, ownership transfers, protected
+identities, and the control ledger. The application owns the wording and the
+update flow. Do not offer to reset or replace the file here: it is intact.
+
+Releases up to 0.5.0 have no such reason. Ship this handling, and wait for
+people to update, before writing any new format.
 
 ## Multi-profile model (recommended pattern)
 
@@ -497,6 +524,7 @@ When adding shared backups to an application:
 - [ ] Bind transport, registry, identity, and controller per profile — no
       cross-profile mixing.
 - [ ] Save and restore the whole registry record, including `accessHistoryPin`.
+- [ ] Ask people to update the app when `isNewerVersionError(error)` is true.
 - [ ] Implement profile switcher UI from the index, not from raw Drive listing.
 - [ ] Document privacy copy if folder names include email or other identifiers.
 - [ ] Implement `read`/`apply` for every synced dataset, committing the merge

@@ -5,6 +5,7 @@ import com.keyneom.synckit.core.SyncKitErrorCode
 import com.keyneom.synckit.crypto.Base64Url
 import com.keyneom.synckit.crypto.CanonicalJson
 import com.keyneom.synckit.crypto.SyncKitJson
+import com.keyneom.synckit.crypto.decodeVersioned
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.add
@@ -68,7 +69,9 @@ fun encodeSharingInvitationV1(invitation: SharingInvitationV1): String =
 
 fun decodeSharingInvitationV1(encoded: String): SharingInvitationV1 =
     SharingCrypto.parseSharingInvitationV1(
-        decodeJson(encoded, "invitation", SharingInvitationV1.serializer()),
+        decodeJson(encoded, "invitation") {
+            decodeVersioned(it, SharingInvitationV1.serializer(), 1, "sharing invitation", SHARING_INVITATION_KIND)
+        },
     )
 
 fun encodeSharingPublicKeyResponseV1(response: SharingPublicKeyResponseV1): String =
@@ -79,7 +82,9 @@ fun encodeSharingPublicKeyResponseV1(response: SharingPublicKeyResponseV1): Stri
 
 fun decodeSharingPublicKeyResponseV1(encoded: String): SharingPublicKeyResponseV1 =
     SharingCrypto.parseSharingPublicKeyResponseV1(
-        decodeJson(encoded, "key response", SharingPublicKeyResponseV1.serializer()),
+        decodeJson(encoded, "key response") {
+            decodeVersioned(it, SharingPublicKeyResponseV1.serializer(), 1, "public-key response", SHARING_KEY_KIND)
+        },
     )
 
 fun encodeSharingDatasetFilesV1(files: List<SharingDatasetFileV1>): String {
@@ -87,7 +92,9 @@ fun encodeSharingDatasetFilesV1(files: List<SharingDatasetFileV1>): String {
 }
 
 fun decodeSharingDatasetFilesV1(encoded: String): List<SharingDatasetFileV1> {
-    val files = decodeJson(encoded, "dataset files", ListSerializer(SharingDatasetFileV1.serializer()))
+    val files = decodeJson(encoded, "dataset files") {
+        SyncKitJson.instance.decodeFromString(ListSerializer(SharingDatasetFileV1.serializer()), it)
+    }
     if (files.isEmpty()) {
         throw SyncKitError(SyncKitErrorCode.COMPATIBILITY, "The join link dataset file list is malformed.")
     }
@@ -208,7 +215,7 @@ private fun <T> encodeJson(value: T, serializer: kotlinx.serialization.KSerializ
 private fun <T> decodeJson(
     encoded: String,
     label: String,
-    serializer: kotlinx.serialization.KSerializer<T>,
+    decode: (String) -> T,
 ): T {
     val json = try {
         String(Base64Url.decode(encoded), StandardCharsets.UTF_8)
@@ -216,7 +223,9 @@ private fun <T> decodeJson(
         throw SyncKitError(SyncKitErrorCode.COMPATIBILITY, "The $label payload is not valid base64url.", error)
     }
     return try {
-        SyncKitJson.instance.decodeFromString(serializer, json)
+        decode(json)
+    } catch (error: SyncKitError) {
+        throw error
     } catch (error: Exception) {
         throw SyncKitError(SyncKitErrorCode.COMPATIBILITY, "The $label payload is not valid JSON.", error)
     }

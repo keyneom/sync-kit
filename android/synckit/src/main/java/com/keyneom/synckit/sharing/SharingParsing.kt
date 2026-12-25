@@ -2,13 +2,14 @@ package com.keyneom.synckit.sharing
 
 import com.keyneom.synckit.crypto.Base64Url
 import com.keyneom.synckit.crypto.CanonicalJson
+import com.keyneom.synckit.crypto.rejectNewerVersion
 import com.keyneom.synckit.core.SyncKitError
 import com.keyneom.synckit.core.SyncKitErrorCode
 
 internal object SharingParsing {
     fun parseSharingPublicKeyResponseV1(value: SharingPublicKeyResponseV1): SharingPublicKeyResponseV1 {
-        assertExact(value.schemaVersion, 1, "schemaVersion")
         assertExact(value.kind, SHARING_KEY_KIND, "kind")
+        assertVersion(value.schemaVersion, 1, "public-key response")
         assertNonEmpty(value.appId, "appId")
         assertNonEmpty(value.exchangeId, "exchangeId")
         assertNonEmpty(value.createdAt, "createdAt")
@@ -27,8 +28,8 @@ internal object SharingParsing {
     }
 
     fun parseSharingInvitationV1(value: SharingInvitationV1): SharingInvitationV1 {
-        assertExact(value.schemaVersion, 1, "schemaVersion")
         assertExact(value.kind, SHARING_INVITATION_KIND, "kind")
+        assertVersion(value.schemaVersion, 1, "sharing invitation")
         assertNonEmpty(value.appId, "appId")
         assertNonEmpty(value.appFolderId, "appFolderId")
         assertNonEmpty(value.exchangeId, "exchangeId")
@@ -61,12 +62,8 @@ internal object SharingParsing {
     }
 
     fun parseSharedBackupEnvelopeV1(value: SharedBackupEnvelopeV1): SharedBackupEnvelopeV1 {
-        if (value.schemaVersion != 1 && value.schemaVersion != 2) {
-            throw compatibility(
-                "Unsupported shared-backup schemaVersion; this dataset may need a newer sync-kit.",
-            )
-        }
         assertExact(value.kind, SHARED_BACKUP_KIND, "kind")
+        assertVersion(value.schemaVersion, 2, "shared backup")
         assertExact(value.algorithm, SHARING_CONTENT_ALGORITHM, "algorithm")
         assertNonEmpty(value.appId, "appId")
         assertNonEmpty(value.backupId, "backupId")
@@ -303,7 +300,7 @@ internal object SharingParsing {
         value: SharedBackupOwnershipTransferV1,
         requireAccepted: Boolean = false,
     ): SharedBackupOwnershipTransferV1 {
-        assertExact(value.schemaVersion, 1, "ownership transfer schemaVersion")
+        assertVersion(value.schemaVersion, 1, "ownership transfer")
         assertExact(value.kind, SHARING_OWNERSHIP_TRANSFER_KIND, "ownership transfer kind")
         assertNonEmpty(value.transferId, "transferId")
         assertNonEmpty(value.appId, "appId")
@@ -396,6 +393,12 @@ internal object SharingParsing {
         } catch (_: Exception) {
             throw compatibility("$label must be an ISO-8601 timestamp.")
         }
+    }
+
+    /** Accepts versions 1 to [newest], and tells a newer one apart from a malformed one. */
+    private fun assertVersion(value: Int, newest: Int, what: String) {
+        rejectNewerVersion(value.toLong(), newest, what)
+        if (value < 1) throw compatibility("The $what schemaVersion is not supported.")
     }
 
     private fun assertExact(actual: Any?, expected: Any, label: String) {

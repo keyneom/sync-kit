@@ -1,4 +1,5 @@
 import { SyncKitError } from "../core/errors.js";
+import { rejectNewerVersion } from "../core/format-version.js";
 import { base64UrlToBytes } from "../crypto/base64url.js";
 import { compareUtf16CodeUnits } from "../crypto/canonical.js";
 
@@ -258,8 +259,8 @@ export function parseSharingPublicKeyResponseV1(
   value: unknown,
 ): SharingPublicKeyResponseV1 {
   const parsed = parseObject(value, "public-key response");
-  assertExact(parsed.schemaVersion, 1, "schemaVersion");
   assertExact(parsed.kind, SHARING_KEY_KIND, "kind");
+  assertVersion(parsed.schemaVersion, 1, "public-key response");
   assertNonEmptyStrings(parsed, [
     "appId",
     "exchangeId",
@@ -292,8 +293,8 @@ export function parseSharingPublicKeyResponseV1(
 
 export function parseSharingInvitationV1(value: unknown): SharingInvitationV1 {
   const parsed = parseObject(value, "sharing invitation");
-  assertExact(parsed.schemaVersion, 1, "schemaVersion");
   assertExact(parsed.kind, SHARING_INVITATION_KIND, "kind");
+  assertVersion(parsed.schemaVersion, 1, "sharing invitation");
   assertNonEmptyStrings(parsed, [
     "appId",
     "appFolderId",
@@ -361,12 +362,8 @@ export function parseSharedBackupEnvelopeV1(
   value: unknown,
 ): SharedBackupEnvelopeV1 {
   const parsed = parseObject(value, "shared-backup envelope");
-  if (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2) {
-    throw compatibility(
-      "Unsupported shared-backup schemaVersion; this dataset may need a newer sync-kit.",
-    );
-  }
   assertExact(parsed.kind, SHARED_BACKUP_KIND, "kind");
+  assertVersion(parsed.schemaVersion, 2, "shared backup");
   assertExact(parsed.algorithm, SHARING_CONTENT_ALGORITHM, "algorithm");
   assertNonEmptyStrings(parsed, [
     "appId",
@@ -759,7 +756,7 @@ export function parseSharedBackupOwnershipTransferV1(
   requireAccepted = false,
 ): SharedBackupOwnershipTransferV1 {
   const parsed = parseObject(value, "ownership transfer");
-  assertExact(parsed.schemaVersion, 1, "ownership transfer schemaVersion");
+  assertVersion(parsed.schemaVersion, 1, "ownership transfer");
   assertExact(parsed.kind, SHARING_OWNERSHIP_TRANSFER_KIND, "ownership transfer kind");
   assertNonEmptyStrings(parsed, [
     "transferId",
@@ -868,7 +865,7 @@ function parseAcceptanceProvenance(input: unknown): void {
 
 function parseSharingAccountBinding(input: unknown): void {
   const binding = parseObject(input, "sharing account binding");
-  assertExact(binding.schemaVersion, 1, "account binding schemaVersion");
+  assertVersion(binding.schemaVersion, 1, "sharing account binding");
   assertExact(
     binding.kind,
     "sync-kit-sharing-account-binding",
@@ -923,6 +920,14 @@ function assertNonEmptyStrings(
     if (!nonEmpty(value[field])) {
       throw compatibility(`${field} must be a non-empty string.`);
     }
+  }
+}
+
+/** Accepts versions 1 to `newest`, and tells a newer one apart from a malformed one. */
+function assertVersion(value: unknown, newest: number, what: string): void {
+  rejectNewerVersion(value, newest, what);
+  if (!Number.isSafeInteger(value) || (value as number) < 1) {
+    throw compatibility(`The ${what} schemaVersion is not supported.`);
   }
 }
 
