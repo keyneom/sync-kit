@@ -17,6 +17,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.math.BigInteger
 
 class ParticipantKeysTest {
     private val app = "participant-keys-app"
@@ -129,6 +130,58 @@ class ParticipantKeysTest {
         val vault = vault()
         assertEquals(1, vault.genesis.schemaVersion)
         assertEquals(2, vault.enabled.schemaVersion)
+    }
+
+    @Test
+    fun neverReAddsARemovedKeyFromARewrittenFormOfItsOldSignature() {
+        val vault = vault()
+        val recovery = recoveryFor(vault.owner)
+        fun change(author: SharingIdentity, previous: SharedBackupEnvelopeV1, keys: SharedBackupParticipantKeyChanges) =
+            write(author, previous, "next", participantKeys = keys)
+        val withRecovery = change(
+            vault.owner,
+            vault.enabled,
+            SharedBackupParticipantKeyChanges(add = listOf(recovery.addition)),
+        )
+        val removal = ParticipantKeys.createRemoval(app, vault.owner, recovery.addition)
+        val removed = change(
+            vault.owner,
+            withRecovery,
+            SharedBackupParticipantKeyChanges(remove = listOf(ParticipantKeyRemoval.Signed(removal))),
+        )
+
+        // Both forms verify as ECDSA signatures and need no private key to make.
+        val addition = recovery.addition.addition
+        val order = BigInteger("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", 16)
+        val bytes = Base64Url.decode(addition)
+        val s = BigInteger(1, bytes.copyOfRange(32, 64))
+        val otherHalf = (order - s).toString(16).padStart(64, '0').chunked(2).map { it.toInt(16).toByte() }
+        val otherS = Base64Url.encode(bytes.copyOfRange(0, 32) + otherHalf.toByteArray())
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        val spareBits = addition.dropLast(1) + alphabet[alphabet.indexOf(addition.last()) xor 1]
+        assertTrue(Base64Url.decode(spareBits).contentEquals(bytes))
+
+        for (rewritten in listOf(addition, otherS, spareBits)) {
+            rejects("cannot be re-added") {
+                change(
+                    vault.writer,
+                    removed,
+                    SharedBackupParticipantKeyChanges(add = listOf(recovery.addition.copy(addition = rewritten))),
+                )
+            }
+        }
+
+        // The participant itself can still add the same key again.
+        val again = ParticipantKeys.createAddition(
+            appId = app,
+            principalKeyId = vault.owner.publicKey.keyId,
+            authorizer = vault.owner,
+            key = recovery.identity,
+            purpose = "recovery",
+            sealedPrivateKeys = recovery.addition.sealedPrivateKeys,
+        )
+        val readded = change(vault.owner, removed, SharedBackupParticipantKeyChanges(add = listOf(again)))
+        assertEquals(1, sharedBackupAdditionalKeys(readded).size)
     }
 
     @Test

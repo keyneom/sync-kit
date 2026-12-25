@@ -413,6 +413,17 @@ path remain open; the built-in provider flow must not claim Workspace support.
 - [x] Private snapshot recovery codes through opt-in snapshot v2 (0.5.0), with a
       web-to-Android fixture and Android-to-web check.
 - [x] Android `SharedBackupController.rotateLocalKey`, matching web (0.5.0).
+- [x] Close four access and recovery gaps on web and Android, each with a test
+      that fails on 0.5.0 (unreleased; no stored format changed): pin the access
+      history in the registry record, start a new content key whenever a snapshot
+      lock changes, compare removed-key signatures by value, and require an
+      invitation's issuer to administer each dataset at acceptance. Also keep a
+      bound key response until its grants land.
+- [ ] Store `accessHistoryPin` in the consumer registries that copy fields one by
+      one (EasyBC web and Android, Keyweb Android). Until then the access-history
+      check is off in those apps.
+- [ ] Control ledger: follow an owner key rotation, and skip an invalid event
+      instead of refusing the whole ledger.
 - [ ] Add a worked two-platform passkey example: a browser seals an envelope and
       a phone opens the same one, with RP ID, asset link, and PRF input lined up
       (from keyneom/sync-kit#6). EasyBC is that example; it is not written down.

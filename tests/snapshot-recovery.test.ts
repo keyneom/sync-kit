@@ -9,6 +9,12 @@ import {
   type SyncEnvelopeV1,
   type V1KeyMetadata,
 } from "../src/crypto/index.js";
+import {
+  openSnapshotMaterialV2,
+  unsealSnapshotV2,
+  type SnapshotOpener,
+  type SyncEnvelopeV2,
+} from "../src/crypto/envelope-v2.js";
 import { createSnapshotSync } from "../src/snapshot/index.js";
 
 type Value = { items: string[]; updatedAt: string };
@@ -181,6 +187,66 @@ describe("snapshot v2 and recovery codes", () => {
     await expect(newDevice.controller.sync("foreground")).resolves.toMatchObject({ outcome: "unchanged" });
     await expect(newDevice.envelopeCrypto.decryptWithRecoveryCode(stored(cloud), code)).resolves.toMatchObject({
       items: ["a", "b", "c"],
+    });
+  });
+
+  it("opens nothing new with a replaced code or passkey and an old copy of the file", async () => {
+    const appProfile = profile(V2);
+    const cloud = { envelope: null as SyncEnvelopeV1 | null };
+    const keys = passkeys(appProfile);
+    const phone = device(appProfile, cloud, keys, { items: ["a"], updatedAt: at(1) });
+    await phone.controller.setup();
+
+    /** Takes the content key from an old copy and tries it on today's file. */
+    const openLatestWith = async (
+      oldCopy: SyncEnvelopeV1,
+      opener: SnapshotOpener<Awaited<ReturnType<typeof keys.provider.unlock>>>,
+    ) =>
+      unsealSnapshotV2(
+        stored(cloud) as SyncEnvelopeV2,
+        await openSnapshotMaterialV2(oldCopy as SyncEnvelopeV2, opener, backend),
+        appProfile,
+        codec,
+        backend,
+      );
+    let minute = 1;
+    const writeMore = async (on: typeof phone) => {
+      on.state.local = { items: [`edit ${++minute}`], updatedAt: at(minute) };
+      await on.controller.sync("change");
+    };
+
+    const first = await generateRecoveryCode(backend);
+    await phone.controller.setRecoveryCode(first);
+    const withFirst = stored(cloud);
+    await writeMore(phone);
+    // Until a lock changes, an old copy and its code still open the latest file.
+    await expect(openLatestWith(withFirst, { recoveryCode: first })).resolves.toBeDefined();
+
+    const second = await generateRecoveryCode(backend);
+    await phone.controller.setRecoveryCode(second);
+    const withSecond = stored(cloud);
+    await writeMore(phone);
+    await expect(openLatestWith(withFirst, { recoveryCode: first })).rejects.toMatchObject({
+      code: "crypto",
+    });
+
+    const oldPasskey = await keys.provider.unlock(withSecond);
+    const newDevice = device(appProfile, cloud, keys, { items: [], updatedAt: at(0) });
+    await newDevice.controller.recover(second);
+    await writeMore(newDevice);
+    await expect(openLatestWith(withSecond, { key: oldPasskey })).rejects.toMatchObject({
+      code: "crypto",
+    });
+    // The code used to recover still opens the file, as documented.
+    await expect(
+      newDevice.envelopeCrypto.decryptWithRecoveryCode(stored(cloud), second),
+    ).resolves.toMatchObject({ items: ["a", "edit 2", "edit 3", "edit 4"] });
+
+    const beforeRemoval = stored(cloud);
+    await newDevice.controller.setRecoveryCode(null);
+    await writeMore(newDevice);
+    await expect(openLatestWith(beforeRemoval, { recoveryCode: second })).rejects.toMatchObject({
+      code: "crypto",
     });
   });
 

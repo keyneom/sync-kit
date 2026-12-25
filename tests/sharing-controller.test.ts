@@ -2014,6 +2014,193 @@ describe("shared-backup controller participant keys", () => {
   });
 });
 
+describe("shared-backup controller access protections", () => {
+  /**
+   * What a participant holding an older copy can build with the public API: the
+   * current revision's lineage over the older copy's access history. Every
+   * signature and hash in it is valid.
+   */
+  async function rewindAccess(
+    author: WebCryptoSharingIdentity,
+    older: SharedBackupEnvelopeV1,
+    current: SharedBackupEnvelopeV1,
+  ): Promise<SharedBackupEnvelopeV1> {
+    const base = { appId: "fixture-app", backupId: "tasks" };
+    const participants = sharedBackupParticipants(older).map(
+      ({ role, accepted, ...publicKey }) => ({
+        publicKey,
+        role,
+        ...(accepted ? { accepted } : {}),
+      }),
+    );
+    const parent = await createSharedBackupEnvelopeV1(
+      { items: ["owner"] },
+      codec,
+      author,
+      { ...base, participants, previous: older, revisionId: current.revisionId },
+    );
+    return createSharedBackupEnvelopeV1({ items: ["owner"] }, codec, author, {
+      ...base,
+      participants,
+      previous: parent,
+    });
+  }
+
+  async function demotedAdmin() {
+    const owner = await createWebCryptoSharingIdentity();
+    const member = await createWebCryptoSharingIdentity();
+    const transport = new MemorySharingTransport();
+    const registry = new MemorySharedBackupRegistry();
+    const sharing = controller(owner, transport, registry, {
+      resolveFork: async () => "merge",
+    });
+    await sharing.createDataset("tasks", { items: ["owner"] });
+    await sharing.addDatasetParticipant({
+      datasetId: "tasks",
+      participant: { publicKey: member.publicKey, role: "admin" },
+      emailAddress: "member@example.com",
+    });
+    const read = async () => (await transport.readDataset("dataset-tasks")).envelope;
+    const asAdmin = await read();
+    await sharing.setDatasetRole({
+      datasetId: "tasks",
+      keyId: member.publicKey.keyId,
+      role: "writer",
+      emailAddress: "member@example.com",
+    });
+    const replaceFile = async (envelope: SharedBackupEnvelopeV1) => {
+      await transport.writeDataset(await transport.readDataset("dataset-tasks"), envelope);
+    };
+    return { owner, member, transport, registry, sharing, asAdmin, read, replaceFile };
+  }
+
+  it("refuses an older access history on a newer revision, even when forks merge", async () => {
+    const { member, registry, sharing, asAdmin, read, replaceFile } = await demotedAdmin();
+    const pinned = await registry.get("tasks");
+    const forged = await rewindAccess(member, asAdmin, await read());
+    expect(sharedBackupParticipant(forged, member.publicKey.keyId)?.role).toBe("admin");
+    await replaceFile(forged);
+
+    const store = localStore<Payload>({ items: ["owner", "private edit"] });
+    await expect(sharing.syncDataset("tasks", store)).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("access history") as string,
+    });
+    await expect(sharing.loadDataset("tasks")).rejects.toMatchObject({ code: "conflict" });
+    await expect(sharing.adoptDataset("tasks")).rejects.toMatchObject({ code: "conflict" });
+    // Nothing was written, merged, or remembered.
+    expect(store.reads).toBe(0);
+    expect((await read()).revisionId).toBe(forged.revisionId);
+    expect(await registry.get("tasks")).toEqual(pinned);
+  });
+
+  it("lets a person accept a rewritten access history deliberately", async () => {
+    const { member, sharing, asAdmin, read, replaceFile } = await demotedAdmin();
+    await replaceFile(await rewindAccess(member, asAdmin, await read()));
+
+    await sharing.adoptDataset("tasks", { acceptRewrittenAccessHistory: true });
+    await sharing.setDatasetRole({
+      datasetId: "tasks",
+      keyId: member.publicKey.keyId,
+      role: "viewer",
+      emailAddress: "member@example.com",
+    });
+    await expect(sharing.loadDataset("tasks")).resolves.toMatchObject({ outcome: "loaded" });
+  });
+
+  it("opens records saved before the pin existed, then pins them", async () => {
+    const { registry, sharing } = await demotedAdmin();
+    const record = await registry.get("tasks");
+    if (!record) throw new Error("The dataset has no registry record.");
+    const { accessHistoryPin, ...saved } = record;
+    await registry.set(saved);
+
+    await expect(
+      sharing.syncDataset("tasks", localStore<Payload>({ items: ["owner", "more"] })),
+    ).resolves.toMatchObject({ outcome: "updated" });
+    expect((await registry.get("tasks"))?.accessHistoryPin).toEqual(accessHistoryPin);
+  });
+
+  it("grants nothing from an invitation its issuer had no right to make", async () => {
+    const { owner, member, transport, sharing, read } = await demotedAdmin();
+    const friend = await createWebCryptoSharingIdentity();
+    const requestedGrants = [{ datasetId: "tasks", role: "admin" as const }];
+    const invitation = await createSharingInvitationV1(
+      member,
+      {
+        appId: "fixture-app",
+        appFolderId: "app-folder",
+        recipientDrivePermissionId: "permission-friend",
+        requestedGrants,
+        trustedOwnerKeyId: owner.publicKey.keyId,
+      },
+    );
+    const submitted = await controller(
+      friend,
+      transport,
+      new MemorySharedBackupRegistry(),
+    ).submitKeyResponse(await transport.createInvitation(invitation));
+    const before = await read();
+
+    const response = transport.responses.get(submitted.responseFileId);
+    if (!response) throw new Error("The response was not stored.");
+    const attempts = [
+      await sharing.acceptKeyResponse({
+        invitation: await transport.readInvitation(`invitation-${invitation.exchangeId}`),
+        responseFileId: submitted.responseFileId,
+        recipientEmailAddress: "friend@example.com",
+      }),
+      await sharing.acceptKeyResponseFromPayload({
+        invitation,
+        response,
+        recipientEmailAddress: "friend@example.com",
+      }),
+    ];
+    for (const results of attempts) {
+      expect(results).toMatchObject([
+        { datasetId: "tasks", status: "failed", error: { code: "authorization" } },
+      ]);
+    }
+    expect((await read()).revisionId).toBe(before.revisionId);
+    expect(
+      await transport.listDatasetPermissions("dataset-tasks"),
+    ).not.toContainEqual(expect.objectContaining({ emailAddress: "friend@example.com" }));
+  });
+
+  it("keeps a bound key response until its grants have landed", async () => {
+    const owner = await createWebCryptoSharingIdentity();
+    const recipient = await createWebCryptoSharingIdentity();
+    const transport = new MemorySharingTransport();
+    const sharing = controller(owner, transport, new MemorySharedBackupRegistry(), {
+      requireAccountBinding: true,
+      verifyAccountBinding: async () => ({ subject: "google-subject" }),
+    });
+    await sharing.createDataset("tasks", { items: ["owner"] });
+    const invited = await sharing.inviteParticipant({
+      emailAddress: "recipient@example.com",
+      requestedGrants: [{ datasetId: "tasks", role: "writer" }],
+    });
+    const { responseFileId } = await controller(
+      recipient,
+      transport,
+      new MemorySharedBackupRegistry(),
+      { createAccountBinding: async () => fixtureAccountBinding() },
+    ).submitKeyResponse(invited.invitationFileId);
+    const accept = () =>
+      sharing.acceptKeyResponse({
+        invitation: invited.invitation,
+        responseFileId,
+        recipientEmailAddress: "recipient@example.com",
+      });
+
+    transport.conflictNextWrite = true;
+    await expect(accept()).resolves.toMatchObject([{ status: "failed" }]);
+    expect(transport.responses.has(responseFileId)).toBe(true);
+    await expect(accept()).resolves.toMatchObject([{ status: "accepted" }]);
+    expect(transport.responses.has(responseFileId)).toBe(false);
+  });
+});
+
 function controller(
   identity: WebCryptoSharingIdentity,
   transport: SharedBackupTransport,

@@ -197,26 +197,7 @@ class V1EnvelopeCrypto<T>(
     fun setRecoveryCode(envelope: SyncEnvelopeV1, contentKey: ByteArray, recoveryCode: String?): SyncEnvelopeV1 {
         requireV2Reads()
         val value = decrypt(envelope, contentKey)
-        val passkey = envelope.metadata()
-        val (material, locks) = if (envelope.schemaVersion == 2) {
-            openPasskeyLock(requireLocks(envelope), passkey, contentKey) to requireLocks(envelope)
-        } else {
-            val material = randomBytes(MATERIAL_BYTES)
-            val contentSalt = Base64Url.encode(randomBytes(32))
-            material to SnapshotLocksV2(
-                appId = profile.appId,
-                contentSalt = contentSalt,
-                passkeyKey = passkeyLock(profile.appId, contentKey, passkey, contentSalt, material),
-            )
-        }
-        try {
-            val next = locks.copy(
-                recoveryKey = recoveryCode?.let { recoveryLock(locks.appId, it, locks.contentSalt, material) },
-            )
-            return sealV2(value, material, next, passkey)
-        } finally {
-            material.fill(0)
-        }
+        return sealWithNewMaterial(value, contentKey, envelope.metadata(), recoveryCode)
     }
 
     fun decryptWithRecoveryCode(envelope: SyncEnvelopeV1, recoveryCode: String): T {
@@ -237,16 +218,9 @@ class V1EnvelopeCrypto<T>(
         value: T,
     ): SyncEnvelopeV1 {
         requireV2Reads()
-        val locks = requireLocks(requireV2(envelope))
-        val material = openRecoveryLock(envelope, recoveryCode)
-        try {
-            val next = locks.copy(
-                passkeyKey = passkeyLock(locks.appId, replacement.key, replacement.metadata, locks.contentSalt, material),
-            )
-            return sealV2(value, material, next, replacement.metadata)
-        } finally {
-            material.fill(0)
-        }
+        // Proves the code opens this snapshot before it is locked under it again.
+        openRecoveryLock(requireV2(envelope), recoveryCode).fill(0)
+        return sealWithNewMaterial(value, replacement.key, replacement.metadata, recoveryCode)
     }
 
     /** Explicit, reversible version change. Moving to 1 removes any recovery lock. */
@@ -262,16 +236,31 @@ class V1EnvelopeCrypto<T>(
         return encryptNewV2(value, contentKey, passkey)
     }
 
-    private fun encryptNewV2(value: T, contentKey: ByteArray, metadata: V1KeyMetadata): SyncEnvelopeV1 {
+    private fun encryptNewV2(value: T, contentKey: ByteArray, metadata: V1KeyMetadata): SyncEnvelopeV1 =
+        sealWithNewMaterial(value, contentKey, metadata, recoveryCode = null)
+
+    /**
+     * Seals under new content-key material whenever the set of locks changes.
+     * Kept material would let a replaced recovery code or passkey, plus any old
+     * copy of the file, open everything written afterwards.
+     */
+    private fun sealWithNewMaterial(
+        value: T,
+        key: ByteArray,
+        passkey: V1KeyMetadata,
+        recoveryCode: String?,
+    ): SyncEnvelopeV1 {
         val material = randomBytes(MATERIAL_BYTES)
         try {
+            val appId = profile.appId
             val contentSalt = Base64Url.encode(randomBytes(32))
             val locks = SnapshotLocksV2(
-                appId = profile.appId,
+                appId = appId,
                 contentSalt = contentSalt,
-                passkeyKey = passkeyLock(profile.appId, contentKey, metadata, contentSalt, material),
+                passkeyKey = passkeyLock(appId, key, passkey, contentSalt, material),
+                recoveryKey = recoveryCode?.let { recoveryLock(appId, it, contentSalt, material) },
             )
-            return sealV2(value, material, locks, metadata)
+            return sealV2(value, material, locks, passkey)
         } finally {
             material.fill(0)
         }
@@ -311,7 +300,7 @@ class V1EnvelopeCrypto<T>(
         }
     }
 
-    private fun unsealV2(envelope: SyncEnvelopeV1, material: ByteArray): T {
+    internal fun unsealV2(envelope: SyncEnvelopeV1, material: ByteArray): T {
         val key = hkdf(material, Base64Url.decode(requireNotNull(envelope.contentSalt)), CONTENT_KEY_INFO)
         return try {
             val decrypted = aesGcm(
@@ -351,7 +340,7 @@ class V1EnvelopeCrypto<T>(
         )
     }
 
-    private fun openPasskeyLock(locks: SnapshotLocksV2, passkey: V1KeyMetadata, contentKey: ByteArray): ByteArray =
+    internal fun openPasskeyLock(locks: SnapshotLocksV2, passkey: V1KeyMetadata, contentKey: ByteArray): ByteArray =
         try {
             aesGcm(
                 Cipher.DECRYPT_MODE,
@@ -391,7 +380,7 @@ class V1EnvelopeCrypto<T>(
         }
     }
 
-    private fun openRecoveryLock(envelope: SyncEnvelopeV1, recoveryCode: String): ByteArray {
+    internal fun openRecoveryLock(envelope: SyncEnvelopeV1, recoveryCode: String): ByteArray {
         val lock = envelope.recoveryKey
             ?: throw SyncKitError(SyncKitErrorCode.KEY, "This snapshot has no recovery code.")
         val appId = requireNotNull(envelope.appId)
@@ -518,7 +507,7 @@ class V1EnvelopeCrypto<T>(
         return envelope
     }
 
-    private fun requireLocks(envelope: SyncEnvelopeV1): SnapshotLocksV2 =
+    internal fun requireLocks(envelope: SyncEnvelopeV1): SnapshotLocksV2 =
         envelope.locks() ?: throw SyncKitError(
             SyncKitErrorCode.COMPATIBILITY,
             "The file is not a supported ${profile.appId} v2 encrypted snapshot.",

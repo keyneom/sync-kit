@@ -97,6 +97,25 @@ export function rotationStatement(input: {
   };
 }
 
+const P256_ORDER = BigInt(
+  "0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+);
+
+/**
+ * One identity per P-256 signature, for comparing signatures as values. Anyone
+ * can rewrite a valid ECDSA signature (r, s) as (r, n - s), and the last
+ * base64url character of 64 bytes has spare bits, so one signature has several
+ * encodings that all verify.
+ */
+export function canonicalSignature(signature: string): string {
+  const hex = Array.from(base64UrlToBytes(signature), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  const s = BigInt(`0x${hex.slice(64) || "0"}`);
+  const low = s > P256_ORDER / 2n ? P256_ORDER - s : s;
+  return `${hex.slice(0, 64)}:${low.toString(16)}`;
+}
+
 export async function signStatement(
   signingPrivateKey: CryptoKey,
   statement: Record<string, unknown>,

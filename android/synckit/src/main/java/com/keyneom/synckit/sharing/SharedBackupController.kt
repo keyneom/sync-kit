@@ -262,18 +262,21 @@ class SharedBackupController<T>(
      * envelope itself (trust-on-first-use), so callers recovering their own
      * dataset should pass [requireOwned] to insist this identity is the
      * dataset's owner.
+     *
+     * A dataset whose access history no longer contains what this device last
+     * verified is refused with a `CONFLICT`. Pass [acceptRewrittenAccessHistory]
+     * only after a person has reviewed who has access now: it is the way back in
+     * when two simultaneous writes really did drop an access change.
      */
     suspend fun adoptDataset(
         datasetId: String,
         requireOwned: Boolean = false,
+        acceptRewrittenAccessHistory: Boolean = false,
     ): SharedDatasetResult<T> = serialized {
         val stored = readDatasetById(datasetId)
         val previous = registry.get(datasetId)
         val record = previous ?: initialOwnerRecord(stored)
-        SharingCrypto.verifySharedBackupEnvelopeV1(
-            stored.envelope,
-            VerifySharedBackupOptions(trustedOwnerKeyId = record.trustedOwnerKeyId),
-        )
+        verifyStored(stored, record, acceptRewrittenAccessHistory)
         val currentIdentity = identity()
         val selectedCodec = codecFor(datasetId)
         if (requireOwned) {
@@ -736,7 +739,7 @@ class SharedBackupController<T>(
         var previous = emptyList<SharedBackupAdditionalKeyV1>()
         for (entry in target.accessControl) {
             val currentIds = entry.additionalKeys.orEmpty().map { it.keyId }.toSet()
-            previous.filter { it.keyId !in currentIds }.forEach { revoked += it.addition }
+            previous.filter { it.keyId !in currentIds }.forEach { revoked += ParticipantKeys.canonicalSignature(it.addition) }
             previous = entry.additionalKeys.orEmpty()
         }
         val batches = mutableListOf<SharedBackupParticipantKeyChanges>()
@@ -754,7 +757,7 @@ class SharedBackupController<T>(
                 is ParticipantKeyOperation.Add -> {
                     val key = operation.key
                     if (key.principalKeyId in participants && key.keyId !in participants &&
-                        key.keyId !in keys && key.addition !in revoked
+                        key.keyId !in keys && ParticipantKeys.canonicalSignature(key.addition) !in revoked
                     ) {
                         additions += key
                         keys[key.keyId] = key
@@ -767,7 +770,7 @@ class SharedBackupController<T>(
                         removals += ParticipantKeyRemoval.Signed(operation.removal)
                     }
                     keys.remove(key.keyId)
-                    revoked += key.addition
+                    revoked += ParticipantKeys.canonicalSignature(key.addition)
                 }
                 is ParticipantKeyOperation.Rotate -> {
                     val rotation = operation.rotation
@@ -848,10 +851,7 @@ class SharedBackupController<T>(
         for (grant in input.requestedGrants) {
             val stored = readDatasetById(grant.datasetId)
             val record = requiredRegistry(grant.datasetId)
-            SharingCrypto.verifySharedBackupEnvelopeV1(
-                stored.envelope,
-                VerifySharedBackupOptions(trustedOwnerKeyId = record.trustedOwnerKeyId),
-            )
+            verifyStored(stored, record)
             val actor = sharedBackupParticipant(stored.envelope, currentIdentity.publicKey.keyId)
             if (actor == null || !canAdministerSharedBackup(actor.role)) {
                 throw SyncKitError(
@@ -1006,19 +1006,32 @@ class SharedBackupController<T>(
             options = cryptoOptions,
             googleSubject = verifiedAccount?.subject,
         )
-        if (verifiedAccount != null) {
+        val results = applyAcceptedGrants(
+            accepted,
+            invitation.owner.keyId,
+            currentIdentity,
+            recipientEmailAddress,
+        )
+        // The response goes only once every grant has landed. Deleting it first
+        // would leave a failed grant with nothing to retry from.
+        if (verifiedAccount != null && results.all { it.status == "accepted" }) {
             transport.deleteExchange(responseFileId)
         }
-        applyAcceptedGrants(accepted, currentIdentity, recipientEmailAddress)
+        results
     }
 
     /**
      * Applies verified acceptance grants to each dataset: add the participant,
      * re-encrypt, write, and per-email-share the dataset file. Shared by the
      * Drive-file accept path and the link-payload accept path.
+     *
+     * An invitation's signature proves which key made it, not that the key may
+     * invite: any participant can sign one. Its issuer must administer each
+     * dataset now, not only when it was sent.
      */
     private suspend fun applyAcceptedGrants(
         accepted: List<AcceptedSharingGrantV1>,
+        issuerKeyId: String,
         currentIdentity: SharingIdentity,
         recipientEmailAddress: String,
     ): List<AcceptedDatasetResult> =
@@ -1027,6 +1040,13 @@ class SharedBackupController<T>(
                 val stored = readDatasetById(grant.datasetId)
                 val record = registry.get(grant.datasetId) ?: initialOwnerRecord(stored)
                 verifyHead(stored, record)
+                val issuer = sharedBackupParticipant(stored.envelope, issuerKeyId)
+                if (issuer == null || !canAdministerSharedBackup(issuer.role)) {
+                    throw SyncKitError(
+                        SyncKitErrorCode.AUTHORIZATION,
+                        "This invitation to ${grant.datasetId} was not made by a current owner or admin. Send a new one.",
+                    )
+                }
                 val upserted = upsertDatasetParticipant(
                     datasetId = grant.datasetId,
                     participant = grant.participant,
@@ -1068,10 +1088,7 @@ class SharedBackupController<T>(
         for (grant in requestedGrants) {
             val stored = readDatasetById(grant.datasetId)
             val record = requiredRegistry(grant.datasetId)
-            SharingCrypto.verifySharedBackupEnvelopeV1(
-                stored.envelope,
-                VerifySharedBackupOptions(trustedOwnerKeyId = record.trustedOwnerKeyId),
-            )
+            verifyStored(stored, record)
             val actor = sharedBackupParticipant(stored.envelope, currentIdentity.publicKey.keyId)
             if (actor == null || !canAdministerSharedBackup(actor.role)) {
                 throw SyncKitError(
@@ -1206,7 +1223,7 @@ class SharedBackupController<T>(
             options = cryptoOptions,
             googleSubject = verifiedAccount?.subject,
         )
-        applyAcceptedGrants(accepted, currentIdentity, recipientEmailAddress)
+        applyAcceptedGrants(accepted, invitation.owner.keyId, currentIdentity, recipientEmailAddress)
     }
 
     private fun requireConfiguredAccountBindingVerifier() {
@@ -1968,15 +1985,36 @@ class SharedBackupController<T>(
                 "Dataset $datasetId has no pinned owner key. Open it from a verified invitation first.",
             )
 
+    /** Verifies the envelope and that its access history extends the pinned one. */
+    private fun verifyStored(
+        stored: VersionedSharedDataset,
+        record: SharedDatasetRegistryRecord,
+        acceptRewrittenAccessHistory: Boolean = false,
+    ) {
+        SharingCrypto.verifySharedBackupEnvelopeV1(
+            stored.envelope,
+            VerifySharedBackupOptions(trustedOwnerKeyId = record.trustedOwnerKeyId),
+        )
+        val pin = record.accessHistoryPin
+        if (
+            pin != null &&
+            !acceptRewrittenAccessHistory &&
+            !SharingCrypto.extendsAccessHistoryPin(stored.envelope, pin)
+        ) {
+            throw SyncKitError(
+                SyncKitErrorCode.CONFLICT,
+                "Dataset ${stored.datasetId} has an access history that drops changes this device already verified.",
+            )
+        }
+    }
+
     private suspend fun verifyHead(
         stored: VersionedSharedDataset,
         record: SharedDatasetRegistryRecord,
         allowFork: Boolean = false,
     ): Boolean {
-        SharingCrypto.verifySharedBackupEnvelopeV1(
-            stored.envelope,
-            VerifySharedBackupOptions(trustedOwnerKeyId = record.trustedOwnerKeyId),
-        )
+        // Before any fork handling: merging content must never merge access back in.
+        verifyStored(stored, record)
         if (record.lastRevisionId == null) return false
         if (
             stored.envelope.revisionId != record.lastRevisionId &&
@@ -2027,6 +2065,7 @@ class SharedBackupController<T>(
                 add(stored.envelope.revisionId)
             }.distinct().takeLast(256),
             participantPermissionIds = previous?.participantPermissionIds,
+            accessHistoryPin = SharingCrypto.accessHistoryPin(stored.envelope),
         )
         registry.set(record)
         return record

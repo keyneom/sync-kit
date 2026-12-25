@@ -1353,6 +1353,183 @@ class SharedBackupControllerTest {
         assertEquals(DatasetParticipantKeys(true, emptyList()), vault.ownerController.getDatasetParticipantKeys("vault"))
     }
 
+    // --- Access protections ----------------------------------------------------
+
+    private class DemotedAdmin(
+        val owner: SharingIdentity,
+        val member: SharingIdentity,
+        val transport: MemorySharingTransport,
+        val registry: MemorySharedBackupRegistry,
+        val sharing: SharedBackupController<Payload>,
+        val asAdmin: SharedBackupEnvelopeV1,
+    ) {
+        suspend fun stored() = transport.readDataset("dataset-tasks")
+    }
+
+    private suspend fun demotedAdmin(): DemotedAdmin {
+        val owner = SharingCrypto.generateIdentity()
+        val member = SharingCrypto.generateIdentity()
+        val transport = MemorySharingTransport()
+        val registry = MemorySharedBackupRegistry()
+        val sharing = controller(owner, transport, registry, resolveFork = { "merge" })
+        sharing.createDataset("tasks", Payload(listOf("owner")))
+        sharing.addDatasetParticipant("tasks", member.publicKey, SharingRole.ADMIN, "member@example.com")
+        val asAdmin = transport.readDataset("dataset-tasks").envelope
+        sharing.setDatasetRole("tasks", member.publicKey.keyId, SharingRole.WRITER, "member@example.com")
+        return DemotedAdmin(owner, member, transport, registry, sharing, asAdmin)
+    }
+
+    /**
+     * What a participant holding an older copy can build with the public API:
+     * the current revision's lineage over the older copy's access history. Every
+     * signature and hash in it is valid.
+     */
+    private suspend fun DemotedAdmin.rewindAccess(): SharedBackupEnvelopeV1 {
+        val participants = sharedBackupParticipants(asAdmin).map {
+            SharedBackupParticipantInput(
+                SharingPublicKeyV1(
+                    it.keyId,
+                    it.encryptionAlgorithm,
+                    it.encryptionPublicKey,
+                    it.signatureAlgorithm,
+                    it.signingPublicKey,
+                ),
+                it.role,
+                it.accepted,
+            )
+        }
+        fun next(previous: SharedBackupEnvelopeV1, revisionId: String? = null) =
+            SharingCrypto.createSharedBackupEnvelopeV1(
+                Payload(listOf("owner")),
+                payloadCodec,
+                member,
+                CreateSharedBackupEnvelopeInput(
+                    "controller-test",
+                    "tasks",
+                    participants,
+                    previous,
+                    revisionId = revisionId,
+                ),
+            )
+        val forged = next(next(asAdmin, stored().envelope.revisionId))
+        assertEquals(SharingRole.ADMIN, sharedBackupParticipant(forged, member.publicKey.keyId)?.role)
+        transport.writeDataset(stored(), forged)
+        return forged
+    }
+
+    @Test
+    fun refusesAnOlderAccessHistoryOnANewerRevisionEvenWhenForksMerge() = runBlocking {
+        val setup = demotedAdmin()
+        val pinned = setup.registry.get("tasks")
+        val forged = setup.rewindAccess()
+
+        var reads = 0
+        expectError(SyncKitErrorCode.CONFLICT) {
+            setup.sharing.syncDataset(
+                "tasks",
+                sharedDatasetMutator({ reads += 1; Payload(listOf("owner", "private edit")) }, { it }),
+            )
+        }
+        expectError(SyncKitErrorCode.CONFLICT) { setup.sharing.loadDataset("tasks") }
+        expectError(SyncKitErrorCode.CONFLICT) { setup.sharing.adoptDataset("tasks") }
+        // Nothing was written, merged, or remembered.
+        assertEquals(0, reads)
+        assertEquals(forged.revisionId, setup.stored().envelope.revisionId)
+        assertEquals(pinned, setup.registry.get("tasks"))
+
+        // A person can still accept it deliberately, then correct the access.
+        setup.sharing.adoptDataset("tasks", acceptRewrittenAccessHistory = true)
+        setup.sharing.setDatasetRole(
+            "tasks",
+            setup.member.publicKey.keyId,
+            SharingRole.VIEWER,
+            "member@example.com",
+        )
+        assertEquals("loaded", setup.sharing.loadDataset("tasks").outcome)
+    }
+
+    @Test
+    fun opensRecordsSavedBeforeThePinExistedThenPinsThem() = runBlocking {
+        val setup = demotedAdmin()
+        val record = checkNotNull(setup.registry.get("tasks"))
+        checkNotNull(record.accessHistoryPin)
+        setup.registry.set(record.copy(accessHistoryPin = null))
+        val synced = setup.sharing.syncDataset(
+            "tasks",
+            sharedDatasetMutator({ Payload(listOf("owner", "more")) }, { it }),
+        )
+        assertEquals("updated", synced.outcome)
+        assertEquals(record.accessHistoryPin, setup.registry.get("tasks")?.accessHistoryPin)
+    }
+
+    @Test
+    fun grantsNothingFromAnInvitationItsIssuerHadNoRightToMake() = runBlocking {
+        val setup = demotedAdmin()
+        val friend = SharingCrypto.generateIdentity()
+        val invitation = SharingCrypto.createSharingInvitationV1(
+            setup.member,
+            CreateSharingInvitationInput(
+                appId = "controller-test",
+                appFolderId = "app-folder",
+                recipientDrivePermissionId = "permission-friend",
+                requestedGrants = listOf(SharingDatasetGrantV1("tasks", SharingRole.ADMIN)),
+                trustedOwnerKeyId = setup.owner.publicKey.keyId,
+            ),
+        )
+        val (responseFileId, _) = controller(friend, setup.transport, MemorySharedBackupRegistry())
+            .submitKeyResponse(setup.transport.createInvitation(invitation))
+        val response = setup.transport.readKeyResponse(responseFileId, "permission-friend").response
+        val before = setup.stored().envelope.revisionId
+
+        val attempts = listOf(
+            setup.sharing.acceptKeyResponse(invitation, responseFileId, "friend@example.com"),
+            setup.sharing.acceptKeyResponseFromPayload(invitation, response, "friend@example.com"),
+        )
+        for (results in attempts) {
+            assertEquals("failed", results.single().status)
+            assertEquals(SyncKitErrorCode.AUTHORIZATION, (results.single().error as? SyncKitError)?.code)
+        }
+        assertEquals(before, setup.stored().envelope.revisionId)
+        assertTrue(
+            setup.transport.listDatasetPermissions("dataset-tasks").none { it.emailAddress == "friend@example.com" },
+        )
+    }
+
+    @Test
+    fun keepsABoundKeyResponseUntilItsGrantsHaveLanded() = runBlocking {
+        val owner = SharingCrypto.generateIdentity()
+        val recipient = SharingCrypto.generateIdentity()
+        val transport = MemorySharingTransport()
+        val sharing = controller(
+            owner,
+            transport,
+            MemorySharedBackupRegistry(),
+            verifyAccountBinding = { _, _ -> VerifiedAccount(subject = "google-subject") },
+            requireAccountBinding = true,
+        )
+        sharing.createDataset("tasks", Payload(listOf("owner")))
+        val invited = sharing.inviteParticipant(
+            InviteParticipantInput(
+                emailAddress = "recipient@example.com",
+                requestedGrants = listOf(SharingDatasetGrantV1("tasks", SharingRole.WRITER)),
+            ),
+        )
+        val (responseFileId, exchangeId) = controller(
+            recipient,
+            transport,
+            MemorySharedBackupRegistry(),
+            createAccountBinding = { fixtureAccountBinding() },
+        ).submitKeyResponse(invited.invitationFileId)
+        suspend fun accept() =
+            sharing.acceptKeyResponse(invited.invitation, responseFileId, "recipient@example.com").single().status
+
+        transport.conflictNextWrite = true
+        assertEquals("failed", accept())
+        assertEquals(1, transport.listExchanges(exchangeId, "key-response").size)
+        assertEquals("accepted", accept())
+        assertEquals(0, transport.listExchanges(exchangeId, "key-response").size)
+    }
+
     private fun controller(
         identity: SharingIdentity,
         transport: SharedBackupTransport,
@@ -1360,6 +1537,7 @@ class SharedBackupControllerTest {
         createAccountBinding: (suspend (AccountBindingContext) -> SharingAccountBindingV1)? = null,
         verifyAccountBinding: (suspend (SharingAccountBindingV1, VerifiedAccountBindingContext) -> VerifiedAccount)? = null,
         requireAccountBinding: Boolean = false,
+        resolveFork: (suspend (ForkContext<Payload>) -> String)? = null,
         codecForDataset: ((String) -> SharedBackupControllerCodec<*>?)? = null,
     ): SharedBackupController<Payload> = SharedBackupController(
         appId = "controller-test",
@@ -1375,6 +1553,7 @@ class SharedBackupControllerTest {
             now = { java.util.Date.from(java.time.Instant.parse("2026-07-01T12:00:00.000Z")) },
             randomUuid = { "generated-${++uuidCounter}" },
         ),
+        resolveFork = resolveFork,
     )
 
     private fun fixtureAccountBinding(): SharingAccountBindingV1 = SharingAccountBindingV1(

@@ -79,8 +79,9 @@ A typo is reported as a typo, distinct from a code that simply does not match.
 
 - The **content key** is `HKDF-SHA256(random 32 bytes, contentSalt,
   "sync-kit snapshot content key v2")`. The random bytes stay the same across
-  writes, which is what lets ordinary sync keep the recovery lock valid without
-  the code.
+  ordinary syncs, which is what keeps the recovery lock valid without the code.
+  Changing a lock — `setRecoveryCode`, with a code or `null`, or `recover` —
+  always starts new random bytes and a new `contentSalt`.
 - The **passkey lock** wraps those bytes under the key your key provider already
   derives from the passkey — so existing key providers unlock v2 unchanged.
 - The **recovery lock** wraps them under
@@ -102,6 +103,13 @@ the security table in `docs/participant-keys.md`. It is as strong as the passkey
 against guessing, and weaker against theft: whoever holds it can open the backup
 until it is removed. Anyone with access to the stored snapshot can try to guess
 the code offline, which at 128 random bits is not a practical attack.
+
+Replacing or removing a code protects everything written from then on, even
+against someone who holds the old code and an old copy of the file. It cannot
+take back what that old copy already contained. In 0.5.0 the content key
+survived the change, so an old code with an old copy could open later versions
+too. If a code leaked and was replaced under 0.5.0, set a new code once with a
+later version.
 
 ## Verified across platforms
 

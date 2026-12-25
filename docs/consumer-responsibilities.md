@@ -219,6 +219,13 @@ dataset registry records trust roots and revision heads for the protocol. Where
 and how that survives reloads (and how it relates to profile switcher metadata)
 is consumer persistence — parallel to how snapshot merge state stays in the app.
 
+**Store the whole registry record.** Save and return every field, including ones
+your app does not use. A registry that copies fields one by one silently drops
+new ones: without `accessHistoryPin`, syncing still works but an older access
+history can restore someone who was removed. Keep the record as one JSON value,
+or add a test that a full record survives a save and load.
+`IndexedDbSharedBackupRegistry` already stores the whole record.
+
 ## Multi-profile model (recommended pattern)
 
 One **sync/sharing profile** maps to exactly one app-folder context:
@@ -489,6 +496,7 @@ When adding shared backups to an application:
 - [ ] Persist `appFolderId` after first folder creation or Picker selection.
 - [ ] Bind transport, registry, identity, and controller per profile — no
       cross-profile mixing.
+- [ ] Save and restore the whole registry record, including `accessHistoryPin`.
 - [ ] Implement profile switcher UI from the index, not from raw Drive listing.
 - [ ] Document privacy copy if folder names include email or other identifiers.
 - [ ] Implement `read`/`apply` for every synced dataset, committing the merge

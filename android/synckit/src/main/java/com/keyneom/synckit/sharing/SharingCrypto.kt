@@ -1384,7 +1384,7 @@ object SharingCrypto {
                     "Only an owner, an admin, or the key's own participant can remove an additional key.",
                 )
             }
-            revokedAdditions.add(prior.addition)
+            revokedAdditions.add(ParticipantKeys.canonicalSignature(prior.addition))
         }
         for (keyId in removals.keys) {
             if (keyId !in previousKeys || keyId in currentKeys) {
@@ -1397,7 +1397,7 @@ object SharingCrypto {
         for ((keyId, key) in currentKeys) {
             if (keyId in previousKeys) continue
             assertOwn(key.principalKeyId)
-            if (key.addition in revokedAdditions) {
+            if (ParticipantKeys.canonicalSignature(key.addition) in revokedAdditions) {
                 throw SyncKitError(
                     SyncKitErrorCode.AUTHORIZATION,
                     "A removed additional key cannot be re-added from its old authorization.",
@@ -1744,6 +1744,24 @@ object SharingCrypto {
             )
         }
     }
+
+    /** The newest entry of a verified history. Each entry's hash covers all before it. */
+    internal fun accessHistoryPin(envelope: SharedBackupEnvelopeV1): SharedAccessHistoryPin {
+        val latest = envelope.accessControl.lastOrNull()
+            ?: throw SyncKitError(SyncKitErrorCode.COMPATIBILITY, "The dataset has no access history.")
+        return SharedAccessHistoryPin(latest.sequence, accessControlHash(latest))
+    }
+
+    /**
+     * Whether a verified envelope's history still contains the pinned entry. A
+     * history that validates on its own can still be an older one with removed
+     * or demoted participants back in place; only a remembered entry reveals it.
+     */
+    internal fun extendsAccessHistoryPin(
+        envelope: SharedBackupEnvelopeV1,
+        pin: SharedAccessHistoryPin,
+    ): Boolean =
+        envelope.accessControl.getOrNull(pin.sequence)?.let { accessControlHash(it) == pin.hash } == true
 
     private fun accessControlHash(entry: SharedBackupAccessV1): String =
         Base64Url.encode(

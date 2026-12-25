@@ -25,6 +25,12 @@ import {
   verifySharingLinkDatasetFilesV1,
   type SharingDatasetFileV1,
 } from "./link-exchange.js";
+import {
+  accessHistoryPin,
+  extendsAccessHistoryPin,
+  type SharedAccessHistoryPin,
+} from "./access-history.js";
+import { canonicalSignature } from "./participant-key-statements.js";
 import type {
   SharedBackupStorage,
   SharedBackupTransport,
@@ -68,6 +74,13 @@ export type SharedDatasetRegistryRecord = {
   trustedOwnerKeyId: string;
   lastRevisionId?: string;
   seenRevisionIds?: string[];
+  /**
+   * The newest access-control entry this device has verified. Every later
+   * history must contain it, so removed or demoted access cannot be brought
+   * back by an older history. A registry that copies fields one by one must
+   * store this one too; without it that protection is off.
+   */
+  accessHistoryPin?: SharedAccessHistoryPin;
   participantPermissionIds?: Record<string, string>;
 };
 
@@ -329,18 +342,21 @@ export class SharedBackupController<T> {
    * envelope itself (trust-on-first-use), so callers recovering their own
    * dataset should pass `requireOwned` to insist this identity is the
    * dataset's owner.
+   *
+   * A dataset whose access history no longer contains what this device last
+   * verified is refused with a `conflict`. Pass `acceptRewrittenAccessHistory`
+   * only after a person has reviewed who has access now: it is the way back in
+   * when two simultaneous writes really did drop an access change.
    */
   adoptDataset(
     datasetId: string,
-    options?: { requireOwned?: boolean },
+    options?: { requireOwned?: boolean; acceptRewrittenAccessHistory?: boolean },
   ): Promise<SharedDatasetResult<T>> {
     return this.serialized(async () => {
       const stored = await this.readDatasetById(datasetId);
       const previous = await this.options.registry.get(datasetId);
       const record = previous ?? this.initialOwnerRecord(stored);
-      await verifySharedBackupEnvelopeV1(stored.envelope, this.crypto(), {
-        trustedOwnerKeyId: record.trustedOwnerKeyId,
-      });
+      await this.verifyStored(stored, record, options?.acceptRewrittenAccessHistory);
       const identity = await this.options.identity();
       const codec = this.codecForDataset(datasetId);
       if (options?.requireOwned) {
@@ -828,13 +844,9 @@ export class SharedBackupController<T> {
       for (const grant of input.requestedGrants) {
         const stored = await this.readDatasetById(grant.datasetId);
         const record = await this.requiredRegistry(grant.datasetId);
-        const verified = await verifySharedBackupEnvelopeV1(
-          stored.envelope,
-          this.crypto(),
-          { trustedOwnerKeyId: record.trustedOwnerKeyId },
-        );
+        await this.verifyStored(stored, record);
         const actor = sharedBackupParticipant(
-          verified,
+          stored.envelope,
           identity.publicKey.keyId,
         );
         if (!actor || !canAdministerSharedBackup(actor.role)) {
@@ -1031,14 +1043,21 @@ export class SharedBackupController<T> {
         },
         this.cryptoOptions(),
       );
-      if (verifiedAccount) {
-        await this.options.transport.deleteExchange(input.responseFileId);
-      }
-      return this.applyAcceptedGrants(
+      const results = await this.applyAcceptedGrants(
         accepted,
+        input.invitation.owner.keyId,
         identity,
         input.recipientEmailAddress,
       );
+      // The response goes only once every grant has landed. Deleting it first
+      // would leave a failed grant with nothing to retry from.
+      if (
+        verifiedAccount &&
+        results.every((grant) => grant.status === "accepted")
+      ) {
+        await this.options.transport.deleteExchange(input.responseFileId);
+      }
+      return results;
     });
   }
 
@@ -1046,9 +1065,14 @@ export class SharedBackupController<T> {
    * Applies verified acceptance grants to each dataset: add the participant,
    * re-encrypt, write, and per-email-share the dataset file. Shared by the
    * Drive-file accept path and the link-payload accept path.
+   *
+   * An invitation's signature proves which key made it, not that the key may
+   * invite: any participant can sign one. Its issuer must administer each
+   * dataset now, not only when it was sent.
    */
   private async applyAcceptedGrants(
     accepted: Awaited<ReturnType<typeof acceptSharingPublicKeyResponseV1>>,
+    issuerKeyId: string,
     identity: WebCryptoSharingIdentity,
     recipientEmailAddress: string,
   ): Promise<AcceptedDatasetResult[]> {
@@ -1060,6 +1084,13 @@ export class SharedBackupController<T> {
           (await this.options.registry.get(grant.datasetId)) ??
           this.initialOwnerRecord(stored);
         await this.verifyHead(stored, record);
+        const issuer = sharedBackupParticipant(stored.envelope, issuerKeyId);
+        if (!issuer || !canAdministerSharedBackup(issuer.role)) {
+          throw new SyncKitError(
+            "authorization",
+            `This invitation to ${grant.datasetId} was not made by a current owner or admin. Send a new one.`,
+          );
+        }
         const { updated, permissionId } =
           await this.upsertDatasetParticipant({
             datasetId: grant.datasetId,
@@ -1108,13 +1139,9 @@ export class SharedBackupController<T> {
       for (const grant of input.requestedGrants) {
         const stored = await this.readDatasetById(grant.datasetId);
         const record = await this.requiredRegistry(grant.datasetId);
-        const verified = await verifySharedBackupEnvelopeV1(
-          stored.envelope,
-          this.crypto(),
-          { trustedOwnerKeyId: record.trustedOwnerKeyId },
-        );
+        await this.verifyStored(stored, record);
         const actor = sharedBackupParticipant(
-          verified,
+          stored.envelope,
           identity.publicKey.keyId,
         );
         if (!actor || !canAdministerSharedBackup(actor.role)) {
@@ -1278,6 +1305,7 @@ export class SharedBackupController<T> {
       );
       return this.applyAcceptedGrants(
         accepted,
+        input.invitation.owner.keyId,
         identity,
         input.recipientEmailAddress,
       );
@@ -2332,14 +2360,38 @@ export class SharedBackupController<T> {
     return record;
   }
 
+  /** Verifies the envelope and that its access history extends the pinned one. */
+  private async verifyStored(
+    stored: VersionedSharedDataset,
+    record: SharedDatasetRegistryRecord,
+    acceptRewrittenAccessHistory = false,
+  ): Promise<void> {
+    await verifySharedBackupEnvelopeV1(stored.envelope, this.crypto(), {
+      trustedOwnerKeyId: record.trustedOwnerKeyId,
+    });
+    if (
+      record.accessHistoryPin &&
+      !acceptRewrittenAccessHistory &&
+      !(await extendsAccessHistoryPin(
+        stored.envelope,
+        record.accessHistoryPin,
+        this.crypto(),
+      ))
+    ) {
+      throw new SyncKitError(
+        "conflict",
+        `Dataset ${stored.datasetId} has an access history that drops changes this device already verified.`,
+      );
+    }
+  }
+
   private async verifyHead(
     stored: VersionedSharedDataset,
     record: SharedDatasetRegistryRecord,
     allowFork = false,
   ): Promise<boolean> {
-    await verifySharedBackupEnvelopeV1(stored.envelope, this.crypto(), {
-      trustedOwnerKeyId: record.trustedOwnerKeyId,
-    });
+    // Before any fork handling: merging content must never merge access back in.
+    await this.verifyStored(stored, record);
     if (!record.lastRevisionId) return false;
     if (
       stored.envelope.revisionId !== record.lastRevisionId &&
@@ -2400,6 +2452,7 @@ export class SharedBackupController<T> {
           stored.envelope.revisionId,
         ]),
       ].slice(-256),
+      accessHistoryPin: await accessHistoryPin(stored.envelope, this.crypto()),
       ...(previous?.participantPermissionIds
         ? { participantPermissionIds: previous.participantPermissionIds }
         : {}),
@@ -2560,7 +2613,7 @@ function planParticipantKeyReplication(
   let previous: SharedBackupAdditionalKeyV1[] = [];
   for (const entry of target.accessControl) {
     const current = new Set((entry.additionalKeys ?? []).map((key) => key.keyId));
-    for (const key of previous) if (!current.has(key.keyId)) revoked.add(key.addition);
+    for (const key of previous) if (!current.has(key.keyId)) revoked.add(canonicalSignature(key.addition));
     previous = entry.additionalKeys ?? [];
   }
   const batches: SharedBackupParticipantKeyChanges[] = [];
@@ -2583,7 +2636,7 @@ function planParticipantKeyReplication(
         participants.has(key.principalKeyId) &&
         !participants.has(key.keyId) &&
         !keys.has(key.keyId) &&
-        !revoked.has(key.addition)
+        !revoked.has(canonicalSignature(key.addition))
       ) {
         additions.push(key);
         keys.set(key.keyId, key);
@@ -2596,7 +2649,7 @@ function planParticipantKeyReplication(
       if (pending >= 0) additions.splice(pending, 1);
       else removals.push(operation.removal);
       keys.delete(key.keyId);
-      revoked.add(key.addition);
+      revoked.add(canonicalSignature(key.addition));
     } else {
       const { rotation } = operation;
       const authorizer = keys.get(rotation.authorizedByKeyId);

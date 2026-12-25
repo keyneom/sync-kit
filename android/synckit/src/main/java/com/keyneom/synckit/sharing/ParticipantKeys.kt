@@ -6,6 +6,7 @@ import com.keyneom.synckit.crypto.Base64Url
 import com.keyneom.synckit.crypto.CanonicalJson
 import com.keyneom.synckit.crypto.RecoveryCodes
 import com.keyneom.synckit.crypto.SyncKitJson
+import java.math.BigInteger
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -283,6 +284,24 @@ object ParticipantKeys {
             put("fromKeyId", fromKeyId)
             put("to", publicKeyJson(to))
         }
+
+    private val P256_ORDER =
+        BigInteger("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", 16)
+
+    /**
+     * One identity per P-256 signature, for comparing signatures as values.
+     * Anyone can rewrite a valid ECDSA signature (r, s) as (r, n - s), and the
+     * last base64url character of 64 bytes has spare bits, so one signature has
+     * several encodings that all verify.
+     */
+    internal fun canonicalSignature(signature: String): String {
+        val bytes = Base64Url.decode(signature)
+        val split = minOf(32, bytes.size)
+        val r = BigInteger(1, bytes.copyOfRange(0, split))
+        val s = BigInteger(1, bytes.copyOfRange(split, bytes.size))
+        val low = if (s > P256_ORDER.shiftRight(1)) P256_ORDER - s else s
+        return "${r.toString(16)}:${low.toString(16)}"
+    }
 
     internal fun verifyStatement(signer: SharingPublicKeyV1, statement: JsonObject, signature: String): Boolean =
         try {

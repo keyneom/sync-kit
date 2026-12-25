@@ -142,6 +142,18 @@ data class ExchangeAccessResult(
     val appFolderId: String,
 )
 
+/** The newest access-control entry a device has verified in one dataset. */
+data class SharedAccessHistoryPin(
+    val sequence: Int,
+    val hash: String,
+)
+
+/**
+ * [accessHistoryPin] makes every later history contain what this device already
+ * verified, so removed or demoted access cannot be brought back by an older
+ * history. A registry that copies fields one by one must store it too; without
+ * it that protection is off.
+ */
 data class SharedDatasetRegistryRecord(
     val datasetId: String,
     val fileId: String? = null,
@@ -149,6 +161,7 @@ data class SharedDatasetRegistryRecord(
     val lastRevisionId: String? = null,
     val seenRevisionIds: List<String>? = null,
     val participantPermissionIds: Map<String, String>? = null,
+    val accessHistoryPin: SharedAccessHistoryPin? = null,
 )
 
 interface SharedBackupRegistry {

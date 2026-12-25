@@ -147,7 +147,15 @@ On its next sync, the owner's app opens the response, verifies:
 - response signature and key fingerprint;
 - exact app ID and pending exchange ID;
 - invitation expiry and requested dataset grants;
-- intended Drive sender or an out-of-band fingerprint.
+- intended Drive sender or an out-of-band fingerprint;
+- for each dataset, that the key which signed the invitation is an owner or
+  admin of it now. Any participant can sign a well-formed invitation, so the
+  signature alone grants nothing. If the issuer was demoted, removed, or rotated
+  its key since, that grant fails with `authorization` and needs a new
+  invitation.
+
+A response with an account binding is deleted from Drive once every grant has
+landed. If any grant fails, the response stays so the accept can be retried.
 
 For each requested dataset, the owner adds the recipient public keys, role,
 and accepted exchange/Drive provenance to a new revision. Each revision uses a
@@ -394,6 +402,18 @@ Important limitations:
 - Apps must remember the last accepted revision ID to detect rollback or
   unexpected forks. A file's signature alone cannot prove it is the newest
   revision.
+- The same holds for access. A participant with an older copy can sign a new
+  revision over an older, internally valid access history, which would restore
+  someone who was removed or demoted. The controller therefore pins the newest
+  access-control entry it has verified (`accessHistoryPin` in the registry
+  record) and refuses any history that does not contain it, before fork policy
+  runs. The protection starts on each device the first time it loads or syncs a
+  dataset with a version that has the pin, and a device meeting a dataset for the
+  first time has nothing to compare with.
+- Two simultaneous writes can, rarely, drop a real access change; that looks the
+  same and is refused the same way, with a `conflict`. After a person has
+  reviewed who has access, `adoptDataset` with `acceptRewrittenAccessHistory`
+  continues from the current file. Never pass it automatically.
 
 ## Current package API
 

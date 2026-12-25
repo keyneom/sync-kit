@@ -42,8 +42,10 @@ import {
   type SharingRole,
 } from "./index.js";
 
+import { accessControlHash } from "./access-history.js";
 import {
   additionStatementForKey,
+  canonicalSignature,
   publicKeyFields,
   removalStatement,
   rotationStatement,
@@ -1608,7 +1610,7 @@ async function verifyAdditionalKeyChanges(
         "Only an owner, an admin, or the key's own participant can remove an additional key.",
       );
     }
-    context.revokedAdditions.add(prior.addition);
+    context.revokedAdditions.add(canonicalSignature(prior.addition));
   }
   for (const keyId of removals.keys()) {
     if (!previousKeys.has(keyId) || currentKeys.has(keyId)) {
@@ -1621,7 +1623,7 @@ async function verifyAdditionalKeyChanges(
   for (const [keyId, key] of currentKeys) {
     if (previousKeys.has(keyId)) continue;
     assertOwn(key.principalKeyId);
-    if (context.revokedAdditions.has(key.addition)) {
+    if (context.revokedAdditions.has(canonicalSignature(key.addition))) {
       throw new SyncKitError(
         "authorization",
         "A removed additional key cannot be re-added from its old authorization.",
@@ -2018,20 +2020,6 @@ function assertOwnershipRoleTransition(
       "An ownership transfer may only swap the owner and prior-owner roles.",
     );
   }
-}
-
-async function accessControlHash(
-  entry: SharedBackupAccessV1,
-  cryptoImplementation: Crypto,
-): Promise<string> {
-  return bytesToBase64Url(
-    new Uint8Array(
-      await cryptoImplementation.subtle.digest(
-        "SHA-256",
-        copyBuffer(canonicalAad(entry)),
-      ),
-    ),
-  );
 }
 
 function normalizedParticipants(

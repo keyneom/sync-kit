@@ -205,6 +205,64 @@ class SnapshotRecoveryTest {
     }
 
     @Test
+    fun opensNothingNewWithAReplacedCodeOrPasskeyAndAnOldCopy(): Unit = runBlocking {
+        val appProfile = profile(readVersions = listOf(1, 2))
+        val cloud = Cloud()
+        val keys = Passkeys(V1EnvelopeCrypto(appProfile, codec))
+        val phone = device(appProfile, cloud, keys, snapshot(listOf("a"), at(1)))
+        phone.controller.setup()
+        fun latest() = checkNotNull(cloud.envelope)
+        var minute = 1
+        suspend fun writeMore(on: Device) {
+            minute += 1
+            on.local = snapshot(listOf("edit $minute"), at(minute))
+            on.controller.sync(SyncReason.CHANGE)
+        }
+
+        val first = RecoveryCodes.generate()
+        phone.controller.setRecoveryCode(first)
+        val firstMaterial = phone.crypto.openRecoveryLock(latest(), first)
+        writeMore(phone)
+        // Until a lock changes, an old copy and its code still open the latest file.
+        assertNotNull(phone.crypto.unsealV2(latest(), firstMaterial))
+
+        val second = RecoveryCodes.generate()
+        phone.controller.setRecoveryCode(second)
+        writeMore(phone)
+        assertEquals(
+            SyncKitErrorCode.CRYPTO,
+            rejects("") { phone.crypto.unsealV2(latest(), firstMaterial) }.code,
+        )
+
+        val withSecond = latest()
+        val oldPasskeyMaterial = phone.crypto.openPasskeyLock(
+            phone.crypto.requireLocks(withSecond),
+            phone.crypto.metadataFromEnvelope(withSecond),
+            keys.unlock(Activity(), withSecond),
+        )
+        val newDevice = device(appProfile, cloud, keys, snapshot(emptyList(), at(0)))
+        newDevice.controller.recover(second)
+        writeMore(newDevice)
+        assertEquals(
+            SyncKitErrorCode.CRYPTO,
+            rejects("") { phone.crypto.unsealV2(latest(), oldPasskeyMaterial) }.code,
+        )
+        // The code used to recover still opens the file, as documented.
+        assertEquals(
+            listOf("a", "edit 2", "edit 3", "edit 4"),
+            items(newDevice.crypto.decryptWithRecoveryCode(latest(), second)),
+        )
+
+        val secondMaterial = newDevice.crypto.openRecoveryLock(latest(), second)
+        newDevice.controller.setRecoveryCode(null)
+        writeMore(newDevice)
+        assertEquals(
+            SyncKitErrorCode.CRYPTO,
+            rejects("") { newDevice.crypto.unsealV2(latest(), secondMaterial) }.code,
+        )
+    }
+
+    @Test
     fun distinguishesATypoFromAWrongCodeAndRemovesTheCode(): Unit = runBlocking {
         val appProfile = profile(readVersions = listOf(1, 2))
         val cloud = Cloud()

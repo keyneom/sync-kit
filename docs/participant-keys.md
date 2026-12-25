@@ -150,7 +150,9 @@ first entry:
    admin writes the entry** — nobody can attach a key to someone else.
 3. **Removing.** An owner or admin may remove any additional key. Anyone else must
    include a removal statement signed by a key of that principal. An addition that
-   was removed can never be re-added from the same signature.
+   was removed can never be re-added from the same signature. Signatures are
+   compared by value, because an ECDSA signature can be rewritten into other
+   encodings that still verify.
 4. **Grouping.** Every additional key's principal must be a current participant.
    Removing a participant removes all of their keys in the same entry. A key's
    role is always its principal's role, so changing a participant's role covers

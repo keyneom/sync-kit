@@ -275,35 +275,32 @@ export function createV1EnvelopeCrypto<T, K>(
     }
     return parsed as SyncEnvelopeV2;
   };
-  /** Opens the snapshot's content key with the passkey, creating one for a v1 snapshot. */
-  const materialAndLocks = async (
-    envelope: SyncEnvelopeV1,
+  /**
+   * Seals under new content-key material whenever the set of locks changes.
+   * Kept material would let a replaced recovery code or passkey, plus any old
+   * copy of the file, open everything written afterwards.
+   */
+  const sealWithNewMaterial = async (
+    value: T,
     key: K,
-  ): Promise<{ material: Uint8Array; locks: SnapshotLocksV2 }> => {
-    const parsed = parseSyncEnvelopeV1(envelope, profile);
-    if (parsed.schemaVersion === 2) {
-      const v2 = parsed as SyncEnvelopeV2;
-      return {
-        material: await openSnapshotMaterialV2(v2, { key }, backend),
-        locks: snapshotLocksV2(v2),
-      };
-    }
+    passkey: ReturnType<typeof passkeyFields>,
+    recoveryCode: string | null,
+  ): Promise<SyncEnvelopeV1> => {
     const { material, contentSalt } = newSnapshotMaterialV2(backend);
-    return {
-      material,
-      locks: {
-        appId: profile.appId,
+    try {
+      const { appId } = profile;
+      const locks: SnapshotLocksV2 = {
+        appId,
         contentSalt,
-        passkeyKey: await passkeyLockV2(
-          profile.appId,
-          key,
-          passkeyFields(parsed),
-          contentSalt,
-          material,
-          backend,
-        ),
-      },
-    };
+        passkeyKey: await passkeyLockV2(appId, key, passkey, contentSalt, material, backend),
+        ...(recoveryCode === null
+          ? {}
+          : { recoveryKey: await recoveryLockV2(appId, recoveryCode, contentSalt, material, backend) }),
+      };
+      return await sealSnapshotV2(value, material, locks, passkey, profile, codec, backend);
+    } finally {
+      material.fill(0);
+    }
   };
   return {
     encrypt: (value, key, metadata) =>
@@ -321,29 +318,7 @@ export function createV1EnvelopeCrypto<T, K>(
     async setRecoveryCode(envelope, key, recoveryCode) {
       requireV2Reads();
       const value = await decrypt(envelope, key);
-      const { material, locks } = await materialAndLocks(envelope, key);
-      try {
-        const base: SnapshotLocksV2 = {
-          appId: locks.appId,
-          contentSalt: locks.contentSalt,
-          passkeyKey: locks.passkeyKey,
-        };
-        const next: SnapshotLocksV2 = recoveryCode === null
-          ? base
-          : {
-              ...base,
-              recoveryKey: await recoveryLockV2(
-                locks.appId,
-                recoveryCode,
-                locks.contentSalt,
-                material,
-                backend,
-              ),
-            };
-        return await sealSnapshotV2(value, material, next, passkeyFields(envelope), profile, codec, backend);
-      } finally {
-        material.fill(0);
-      }
+      return sealWithNewMaterial(value, key, passkeyFields(envelope), recoveryCode);
     },
     async decryptWithRecoveryCode(envelope, recoveryCode) {
       requireV2Reads();
@@ -362,24 +337,9 @@ export function createV1EnvelopeCrypto<T, K>(
       value,
     ) {
       requireV2Reads();
-      const v2 = requireV2(envelope);
-      const material = await openSnapshotMaterialV2(v2, { recoveryCode }, backend);
-      try {
-        const locks: SnapshotLocksV2 = {
-          ...snapshotLocksV2(v2),
-          passkeyKey: await passkeyLockV2(
-            v2.appId,
-            replacement.key,
-            replacement.metadata,
-            v2.contentSalt,
-            material,
-            backend,
-          ),
-        };
-        return await sealSnapshotV2(value, material, locks, replacement.metadata, profile, codec, backend);
-      } finally {
-        material.fill(0);
-      }
+      // Proves the code opens this snapshot before it is locked under it again.
+      (await openSnapshotMaterialV2(requireV2(envelope), { recoveryCode }, backend)).fill(0);
+      return sealWithNewMaterial(value, replacement.key, replacement.metadata, recoveryCode);
     },
     async migrate(envelope, key, version) {
       const parsed = parseSyncEnvelopeV1(envelope, profile);

@@ -200,6 +200,58 @@ describe("participant keys", () => {
     ).resolves.toBeDefined();
   });
 
+  it("never re-adds a removed key from a rewritten form of its old signature", async () => {
+    const { owner, writer, enabled } = await sharedVault();
+    const recovery = await recoveryKeyFor(owner);
+    const withRecovery = await write(owner, enabled, "v3", {
+      participantKeys: { add: [recovery.addition] },
+    });
+    const removal = await createParticipantKeyRemovalV1({
+      appId: APP,
+      authorizer: owner,
+      key: recovery.addition,
+    });
+    const removed = await write(owner, withRecovery, "v4", {
+      participantKeys: { remove: [removal] },
+    });
+
+    // Both forms verify as ECDSA signatures and need no private key to make.
+    const { addition } = recovery.addition;
+    const order = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
+    const bytes = Buffer.from(addition, "base64url");
+    const s = BigInt(`0x${bytes.subarray(32).toString("hex")}`);
+    const otherS = Buffer.concat([
+      bytes.subarray(0, 32),
+      Buffer.from((order - s).toString(16).padStart(64, "0"), "hex"),
+    ]).toString("base64url");
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const spareBits =
+      addition.slice(0, -1) + alphabet.charAt(alphabet.indexOf(addition.slice(-1)) ^ 1);
+    expect(Buffer.from(spareBits, "base64url").equals(bytes)).toBe(true);
+
+    for (const rewritten of [addition, otherS, spareBits]) {
+      await expect(
+        write(writer, removed, "v5", {
+          participantKeys: { add: [{ ...recovery.addition, addition: rewritten }] },
+        }),
+      ).rejects.toThrow(/cannot be re-added/);
+    }
+
+    // The participant itself can still add the same key again.
+    const again = await createParticipantKeyAdditionV1({
+      appId: APP,
+      principalKeyId: owner.publicKey.keyId,
+      authorizer: owner,
+      key: recovery.identity,
+      purpose: "recovery",
+      ...(recovery.addition.sealedPrivateKeys
+        ? { sealedPrivateKeys: recovery.addition.sealedPrivateKeys }
+        : {}),
+    });
+    const readded = await write(owner, removed, "v5", { participantKeys: { add: [again] } });
+    expect(sharedBackupAdditionalKeys(readded)).toHaveLength(1);
+  });
+
   it("lets a participant remove its own key, and never re-add it from the old signature", async () => {
     const { owner, viewer, enabled } = await sharedVault();
     const recovery = await recoveryKeyFor(viewer);
