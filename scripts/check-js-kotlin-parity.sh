@@ -17,11 +17,7 @@ trap cleanup EXIT
 
 mkdir -p "$OUT"
 
-if [ -z "${JAVA_HOME:-}" ] && \
-  [ -d /opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home ]; then
-  export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
-  export PATH="$JAVA_HOME/bin:$PATH"
-fi
+. "$ROOT/scripts/use-java-17.sh"
 
 if [ -z "${ANDROID_HOME:-}" ] && [ -z "${ANDROID_SDK_ROOT:-}" ]; then
   if [ -f "$ROOT/android/local.properties" ]; then

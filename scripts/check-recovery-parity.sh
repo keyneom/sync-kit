@@ -13,11 +13,7 @@ SNAPSHOT="$OUT/snapshot.json"
 trap 'rm -rf "$OUT"' EXIT
 mkdir -p "$OUT"
 
-if [ -z "${JAVA_HOME:-}" ] && \
-  [ -d /opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home ]; then
-  export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
-  export PATH="$JAVA_HOME/bin:$PATH"
-fi
+. "$ROOT/scripts/use-java-17.sh"
 
 echo "→ Build JS package"
 (cd "$ROOT" && npm run build --silent)
